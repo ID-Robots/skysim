@@ -91,12 +91,18 @@ def dock_seen(frames: str | None, tag: str, ids: tuple[int, ...]) -> list[dict]:
     out = []
     for kind, path in (("camera", f"/instances/{INSTANCE}/camera.jpg"),
                        ("still", f"/instances/{INSTANCE}/still.jpg?w={WIDTH}&h={HEIGHT}&hfov={HFOV}&gimbal=1&q=95")):
-        grey = picture(path, frames, f"{kind}_{tag}.jpg")
-        if grey is None:
-            out.append({"kind": kind, "ids": [], "centre": None})
-            continue
-        found = dms.detect(grey, None)
-        hit = next((i for i in ids if i in found), None)
+        # The pilot camera's first frame from a new pose can be a cold one (its ground cache puts
+        # tiles off, and the landing camera switches its size near the dock): it refines the
+        # picture over the next frames, so it gets a few. A still is drawn whole every time.
+        found: dict = {}
+        hit = None
+        for _ in range(6 if kind == "camera" else 1):
+            grey = picture(path, frames, f"{kind}_{tag}.jpg")
+            found = dms.detect(grey, None) if grey is not None else {}
+            hit = next((i for i in ids if i in found), None)
+            if hit is not None:
+                break
+            time.sleep(0.5)
         centre = found[hit].mean(axis=0).tolist() if hit is not None else None
         out.append({"kind": kind, "ids": sorted(found), "centre": centre})
     return out
