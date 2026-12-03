@@ -28,7 +28,8 @@ distance is aruco_landing's setting. skysim draws both markers at every distance
 **How it is drawn.** The marker is a decal, not geometry. The rasteriser already intersects the
 ground plane analytically per pixel, and a ground pixel that lands on a plate takes the marker's
 albedo instead of the ground texture. A scanned tile's ground mesh at ground level carries it too,
-and a raised face hides it (white 0.80, black 0.03, a matte print), lit and hazed like
+and a raised face hides it, though none stands on a dock ([below](#open-ground-at-every-dock-task-3069))
+(white 0.80, black 0.03, a matte print), lit and hazed like
 the ground under it, building shadows included. The outer marker is drawn at the image's own
 scale, so its cells are the generator's. The inner marker is stretched about its own centre to
 the configured inner size, by exact area weights. The image's 349 px make 0.0886 m at 1.00 m, and
@@ -192,6 +193,42 @@ same table except at 5 m, where the 1920x1080 pictures decode the inner 11 inste
 (as in the proof below). There the test asks for exactly one of the two, and it is slot 0's.
 `--analyse DIR` re-checks a capture with another OpenCV; CI re-checks its frames with Ubuntu
 22.04's 4.5.4.
+
+## Open ground at every dock (TASK-3069)
+
+A dock pad is open ground. Since TASK-2735 the world holds survey scans and OSM blocks, and in
+dev's world an 8 m block (a map footprint, extruded flat) stands over "dock 1" (42.140389,
+24.764549: the world origin, and the vehicles' default home). The world from before the scans
+(`plovdiv-20260728-before-scan24`) has none there. The marker is a decal on the ground, so a SITL
+back over that dock at 30 m saw the block's roof and no marker, and its landing aborted. In the
+dev world 30 m and 10 m straight down missed it, and 3 m (inside the block) found it.
+
+So no building stands on a dock or over it: around every dock, a square north-south and
+east-west, 0.75 of the outer marker's side (the plate's half diagonal at any yaw) plus 5 m each way,
+5.75 m at 1.00 m (`dock_clearing`, `kDockClearMarginM` in `src/render/dock_marker.h`), is
+open ground, from the ground to the sky. The tiles themselves are not changed: scans and blocks
+elsewhere stay as they are.
+
+- **Cameras**: the pilot camera, the stills and `render_probe --dock` cut every face that reaches
+  into a dock's square down to its parts outside it. That leaves a square shaft through a block,
+  without walls. Nothing inside casts a shadow, so the sun reaches the pad through the opening as
+  it would with the block built round it: the scene's sun is 55° up, and an 8 m roof's shadow
+  falls 5.6 m in from its edge. The pilot camera's ground cache is rebuilt when a dock arrives,
+  moves or goes. Every dock is cleared in
+  every camera, also under `--dock-markers-visible own`, where a camera draws only its own marker.
+- **Vehicles**: in the physics world a tile's face inside a square neither collides nor stops a
+  ray (rangefinders, `POST /mission/check`). The ground plane does both. A vehicle lands on the
+  pad, not on a roof over it, and its rangefinder reads the ground.
+- **When**: every dock in `GET /instances/<n>/camera/dock`: at a vehicle's home from spawn, and where
+  `POST /camera/dock` moves it, from the next tick. It applies while dock markers are drawn (the
+  camera or the still camera on, `--dock-markers 1`). A parked vehicle's picture is redrawn for
+  its own dock moving (TASK-2609), not for another vehicle's dock.
+
+Before and after, on dev's world (`s3://skyhub-dev-assets/skysim-world/plovdiv.tgz`) with
+`render_probe --dock`, 1920x1080, HFOV 81, straight down, cv2.aruco 4.6 with default parameters:
+[clearing-dev-world.md](dock_marker/clearing-dev-world.md). `tests/dock_clearing_smoke.py` flies
+the same case end to end (an 8 m block cooked over the dock), and `test_dock_marker` and
+`test_collision` hold the cut, the shadows, the ground cache and the physics to it.
 
 ## Full resolution at the dock (TASK-2661)
 

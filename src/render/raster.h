@@ -49,13 +49,18 @@ class Rasterizer {
     // the ground (render/dock_marker.h); a marker's pixels are ground in `surface`. `ground`,
     // when given, is where the lit ground plane's colour is read from instead of computed per
     // pixel (render/ground_cache.h; the pilot camera's, TASK-2661): it must be built on `scene`.
+    // `clear_around`, when given, are the docks no building stands on (dock_clearing, TASK-3069):
+    // every dock in the world, drawn or not — what of the scene lies over one is not drawn.
     Image render(const RasterScene &scene, const Camera &camera, core::ThreadPool *pool,
                  std::vector<int32_t> *surface = nullptr, bool caller_runs = true,
-                 const GroundMarkers *markers = nullptr, GroundCache *ground = nullptr) const;
+                 const GroundMarkers *markers = nullptr, GroundCache *ground = nullptr,
+                 const GroundMarkers *clear_around = nullptr) const;
 
   private:
-    // Project, clip against the near plane and cull, producing screen triangles.
-    void transform(const RasterScene &scene, const Camera &camera, std::vector<ScreenTriangle> &out) const;
+    // Project, clip against the near plane and cull, producing screen triangles; a triangle
+    // reaching into a clearing is cut down to its parts outside it.
+    void transform(const RasterScene &scene, const Camera &camera,
+                   const std::vector<core::ClearSquare> &clear, std::vector<ScreenTriangle> &out) const;
 
     CameraConfig cfg_;
 };

@@ -372,7 +372,8 @@ void RasterScene::build_grid() {
     grid_ = std::move(g);
 }
 
-bool RasterScene::ray_hits(size_t tri, const Vec3 &o, const Vec3 &d, double t_min) const {
+bool RasterScene::ray_hits(size_t tri, const Vec3 &o, const Vec3 &d, double t_min,
+                           const Clearings *clear) const {
     // Moller-Trumbore.
     const auto &t = tris_[tri];
     const Vec3 e1 = sub(t.b, t.a);
@@ -393,10 +394,23 @@ bool RasterScene::ray_hits(size_t tri, const Vec3 &o, const Vec3 &d, double t_mi
     if (v < 0.0 || u + v > 1.0) {
         return false;
     }
-    return dot(e2, qv) * inv > t_min;
+    const double t_hit = dot(e2, qv) * inv;
+    if (!(t_hit > t_min)) {
+        return false;
+    }
+    if (clear != nullptr) {
+        const double n = o[0] + d[0] * t_hit;
+        const double e = o[1] + d[1] * t_hit;
+        for (const core::ClearSquare &c : *clear) {
+            if (c.contains(n, e)) {
+                return false; // a face over a dock is not there
+            }
+        }
+    }
+    return true;
 }
 
-bool RasterScene::in_shadow(const Vec3 &p, int tri) const {
+bool RasterScene::in_shadow(const Vec3 &p, int tri, const Clearings *clear) const {
     const Grid &g = grid_;
     const double h0 = -p[2];
     if (g.items.empty() || h0 >= g.max_height) {
@@ -448,7 +462,7 @@ bool RasterScene::in_shadow(const Vec3 &p, int tri) const {
         if (g.start[cell] != g.start[cell + 1] && h0 + rise * t_cell <= g.top[cell]) {
             for (uint32_t k = g.start[cell]; k < g.start[cell + 1]; ++k) {
                 const uint32_t other = g.items[k];
-                if (static_cast<int>(other) != tri && ray_hits(other, p, s, 1e-3)) {
+                if (static_cast<int>(other) != tri && ray_hits(other, p, s, 1e-3, clear)) {
                     return true;
                 }
             }
@@ -493,18 +507,19 @@ void RasterScene::albedo(int tri, const Vec3 &p, double footprint_m, double out[
     texture_.building(p, b, footprint_m, out);
 }
 
-void RasterScene::lit_colour(int tri, const Vec3 &p, double footprint_m, double out[3]) const {
+void RasterScene::lit_colour(int tri, const Vec3 &p, double footprint_m, double out[3],
+                             const Clearings *clear) const {
     albedo(tri, p, footprint_m, out);
-    light(tri, p, out);
+    light(tri, p, out, clear);
 }
 
-void RasterScene::light(int tri, const Vec3 &p, double out[3]) const {
+void RasterScene::light(int tri, const Vec3 &p, double out[3], const Clearings *clear) const {
     const Vec3 n = tri >= 0 ? normals_[static_cast<size_t>(tri)] : Vec3{0.0, 0.0, -1.0};
     // Two-sided: a face turned away from the sun is not lit by it, but that is the shadow
     // ray's job — it starts on the face and runs into the building's own far side. Asking
     // the winding instead would darken any tile whose winding is off.
     const double lambert = std::fabs(dot(n, sun_direction()));
-    const bool sunlit = lambert > 0.0 && !in_shadow(p, tri);
+    const bool sunlit = lambert > 0.0 && !in_shadow(p, tri, clear);
     for (int c = 0; c < 3; ++c) {
         out[c] *= kSkyLight[c] + (sunlit ? kSunLight[c] * lambert : 0.0);
     }

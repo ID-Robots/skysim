@@ -157,6 +157,30 @@ int main() {
         CHECK(d_inside < 0.0);
     }
 
+    // --- (d) A dock is open ground (TASK-3069): over a clearing the building is not there, for
+    // a ray or a vehicle; the ground plane is, and so is the rest of the building. ---
+    {
+        w.set_clearings({skysim::core::ClearSquare{50.0, 0.0, 5.75}});
+        CHECK(std::abs(w.raycast({50.0, 0.0, -40.0}, {0.0, 0.0, 1.0}, 100.0) - 40.0) < 0.01); // the ground
+        CHECK(w.raycast_surface({50.0, 0.0, -40.0}, {0.0, 0.0, 1.0}, 100.0).is_ground);
+        CHECK(std::abs(w.raycast({50.0, 10.0, -40.0}, {0.0, 0.0, 1.0}, 100.0) - 10.0) <
+              0.01); // roof beside it
+        // Let down 2 m above the roof, a vehicle comes to rest on the ground under it.
+        skysim::core::VehicleBodyParams p;
+        p.start_pos_ned = {50.0, 0.0, -32.0};
+        const uint32_t id = w.add_vehicle(p);
+        for (int i = 0; i < 4000; ++i) { // 5 s
+            w.step();
+        }
+        const auto s = w.get_state(id);
+        CHECK(std::abs(s.pos_ned[2] + p.half_extents_frd[2]) < 0.05);
+        CHECK(std::abs(s.pos_ned[0] - 50.0) < 0.5 && std::abs(s.pos_ned[1]) < 0.5);
+        w.remove_vehicle(id);
+        // Cleared no more: the roof is back.
+        w.set_clearings({});
+        CHECK(std::abs(w.raycast({50.0, 0.0, -40.0}, {0.0, 0.0, 1.0}, 100.0) - 10.0) < 0.01);
+    }
+
     if (g_failures == 0) {
         std::printf("test_collision: all checks OK\n");
         return 0;

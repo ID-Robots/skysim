@@ -36,6 +36,54 @@ struct Band {
     std::vector<int32_t> ids;
 };
 
+// A convex polygon in a triangle's plane, in world coordinates.
+using Polygon = std::vector<Vec3>;
+
+// The part of `in` on one side of a vertical plane: where coordinate `axis` (0 north, 1 east) is
+// at least `at` (keep_above) or at most `at` (Sutherland-Hodgman).
+Polygon clip(const Polygon &in, int axis, double at, bool keep_above) {
+    Polygon out;
+    for (size_t k = 0; k < in.size(); ++k) {
+        const Vec3 &a = in[k];
+        const Vec3 &b = in[(k + 1) % in.size()];
+        const double da = keep_above ? a[axis] - at : at - a[axis];
+        const double db = keep_above ? b[axis] - at : at - b[axis];
+        if (da >= 0.0) {
+            out.push_back(a);
+        }
+        if ((da < 0.0) != (db < 0.0)) {
+            const double s = da / (da - db);
+            out.push_back({a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s});
+        }
+    }
+    return out;
+}
+
+// What of `polygons` lies outside square c (TASK-3069): four convex pieces each, the ground north
+// of it, south of it, and east and west of it between those two.
+std::vector<Polygon> outside(const std::vector<Polygon> &polygons, const core::ClearSquare &c) {
+    const double n0 = c.north_m - c.half_m;
+    const double n1 = c.north_m + c.half_m;
+    const double e0 = c.east_m - c.half_m;
+    const double e1 = c.east_m + c.half_m;
+    std::vector<Polygon> out;
+    const auto keep = [&out](Polygon p) {
+        if (p.size() >= 3) {
+            out.push_back(std::move(p));
+        }
+    };
+    for (const Polygon &p : polygons) {
+        keep(clip(p, 0, n1, true));
+        keep(clip(p, 0, n0, false));
+        const Polygon band = clip(clip(p, 0, n0, true), 0, n1, false);
+        if (band.size() >= 3) {
+            keep(clip(band, 1, e1, true));
+            keep(clip(band, 1, e0, false));
+        }
+    }
+    return out;
+}
+
 void fill(const std::vector<ScreenTriangle> &tris, int width, Band &band) {
     for (const ScreenTriangle &t : tris) {
         if (t.max_y < band.y0 || t.min_y >= band.y1) {
@@ -82,10 +130,11 @@ void fill(const std::vector<ScreenTriangle> &tris, int width, Band &band) {
 
 Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::ThreadPool *pool,
                          std::vector<int32_t> *surface, bool caller_runs, const GroundMarkers *markers,
-                         GroundCache *ground_cache) const {
+                         GroundCache *ground_cache, const GroundMarkers *clear_around) const {
     Image image;
     std::vector<ScreenTriangle> tris;
     MarkerView marker_view;
+    RasterScene::Clearings clear; // the docks no building stands on (TASK-3069)
     // Setup: the frame buffers and the pass over the whole world that picks what is in shot.
     // With caller_runs = false it runs on a pool worker like the rest, so the caller's thread
     // (an HTTP worker at normal priority) does none of the work.
@@ -96,11 +145,13 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
         if (surface != nullptr) {
             surface->assign(static_cast<size_t>(cfg_.width) * cfg_.height, kSurfaceSky);
         }
-        transform(scene, camera, tris);
+        clear = dock_clearings(clear_around);
+        transform(scene, camera, clear, tris);
         // The dock markers in shot, once a frame (a marker's texture is built here the first
         // time one is, so on a worker too).
         marker_view = MarkerView(markers, camera);
         if (ground_cache != nullptr) {
+            ground_cache->set_clearings(clear);
             ground_cache->begin_frame();
         }
     };
@@ -231,11 +282,11 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                         for (int c = 0; c < 3; ++c) {
                             colour[c] = mix(ground[c], marker, covered);
                         }
-                        scene.light(id, p, colour);
+                        scene.light(id, p, colour, clear.empty() ? nullptr : &clear);
                     } else if (sampler != nullptr && id == kSurfaceGround) {
                         sampler->lit(p[0], p[1], footprint, colour);
                     } else {
-                        scene.lit_colour(id, p, footprint, colour);
+                        scene.lit_colour(id, p, footprint, colour, clear.empty() ? nullptr : &clear);
                     }
                     const double haze = haze_at(t, cfg_.max_range_m, cfg_.haze_start);
                     for (int c = 0; c < 3; ++c) {
@@ -396,7 +447,9 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
     return image;
 }
 
-void Rasterizer::transform(const RasterScene &scene, const Camera &camera, std::vector<ScreenTriangle> &out) const {
+void Rasterizer::transform(const RasterScene &scene, const Camera &camera,
+                           const std::vector<core::ClearSquare> &clear,
+                           std::vector<ScreenTriangle> &out) const {
     const Vec3 eye = camera.position();
     const Vec3 &fwd = camera.forward();
     const Vec3 &right = camera.right();
@@ -441,31 +494,22 @@ void Rasterizer::transform(const RasterScene &scene, const Camera &camera, std::
         out.push_back(st);
     };
 
-    for (size_t i = 0; i < tris.size(); ++i) {
-        const float dx = cx[i] - eye_x;
-        const float dy = cy[i] - eye_y;
-        const float dz = cz[i] - eye_z;
-        // Against the triangle's near edge, not its middle: see RasterScene::radius().
-        const float limit = range_f + radius[i];
-        if (dx * dx + dy * dy + dz * dz > limit * limit) {
-            continue;
-        }
-
-        const auto &t = tris[i];
+    // One world triangle (or a piece of one, in its plane) of scene triangle i, onto the screen.
+    const auto project = [&](const Vec3 &p0, const Vec3 &p1, const Vec3 &p2, size_t i) {
         CamVertex v[3];
         int in_front = 0;
         for (int k = 0; k < 3; ++k) {
-            const Vec3 &p = k == 0 ? t.a : (k == 1 ? t.b : t.c);
+            const Vec3 &p = k == 0 ? p0 : (k == 1 ? p1 : p2);
             const Vec3 d = sub(p, eye);
             v[k] = {dot(d, right), dot(d, down), dot(d, fwd)};
             in_front += v[k].z >= kNear ? 1 : 0;
         }
         if (in_front == 3) {
             emit(v, static_cast<uint32_t>(i));
-            continue;
+            return;
         }
         if (in_front == 0) {
-            continue;
+            return;
         }
         // Clip against the near plane (Sutherland-Hodgman), leaving a triangle or a quad.
         // Dropping the whole triangle instead, as this used to, punched a hole in any wall
@@ -490,6 +534,43 @@ void Rasterizer::transform(const RasterScene &scene, const Camera &camera, std::
         if (count == 4) {
             const CamVertex second[3] = {poly[0], poly[2], poly[3]};
             emit(second, static_cast<uint32_t>(i));
+        }
+    };
+
+    std::vector<Polygon> pieces;
+    for (size_t i = 0; i < tris.size(); ++i) {
+        const float dx = cx[i] - eye_x;
+        const float dy = cy[i] - eye_y;
+        const float dz = cz[i] - eye_z;
+        // Against the triangle's near edge, not its middle: see RasterScene::radius().
+        const float limit = range_f + radius[i];
+        if (dx * dx + dy * dy + dz * dz > limit * limit) {
+            continue;
+        }
+        const auto &t = tris[i];
+        bool cut = false;
+        for (const core::ClearSquare &c : clear) {
+            const double reach = c.half_m + radius[i];
+            if (std::fabs(cx[i] - c.north_m) < reach && std::fabs(cy[i] - c.east_m) < reach) {
+                cut = true;
+                break;
+            }
+        }
+        if (!cut) {
+            project(t.a, t.b, t.c, i);
+            continue;
+        }
+        pieces.assign(1, Polygon{{t.a, t.b, t.c}});
+        for (const core::ClearSquare &c : clear) {
+            const double reach = c.half_m + radius[i];
+            if (std::fabs(cx[i] - c.north_m) < reach && std::fabs(cy[i] - c.east_m) < reach) {
+                pieces = outside(pieces, c);
+            }
+        }
+        for (const Polygon &piece : pieces) {
+            for (size_t k = 2; k < piece.size(); ++k) {
+                project(piece[0], piece[k - 1], piece[k], i);
+            }
         }
     }
 }

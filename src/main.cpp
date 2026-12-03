@@ -851,6 +851,19 @@ struct App {
     // repeatedly on the same tick. Empty until the first evaluation.
     std::optional<uint64_t> last_stream_tick;
 
+    // A dock is open ground (TASK-3069): whenever one arrives, moves or goes, the world's tiles
+    // stop standing on the docks' squares for the vehicles too, as the cameras draw them.
+    void clear_docks() {
+        if (!docks || !world) {
+            return;
+        }
+        auto now = docks->markers();
+        if (now != cleared_docks) {
+            world->set_clearings(skysim::render::dock_clearings(now.get()));
+            cleared_docks = std::move(now);
+        }
+    }
+
     // Re-evaluate tile residency every ~0.125 s of sim time (tick boundaries only).
     void stream_tiles() {
         if (!streamer) {
@@ -909,6 +922,8 @@ struct App {
     // the docks seen_by() gives them, by default its own alone (TASK-2609); null when neither
     // camera is on or --dock-markers 0. A vehicle's dock starts where it spawns and goes when it does.
     std::shared_ptr<skysim::render::DockBoard> docks;
+    // The docks the world was last cleared around (TASK-3069).
+    std::shared_ptr<const skysim::render::GroundMarkers> cleared_docks;
 
     ~App() {
         if (video_service) {
@@ -1174,6 +1189,7 @@ struct App {
 double timed_housekeeping(App &app) {
     const auto t0 = std::chrono::steady_clock::now();
     app.drain_commands();
+    app.clear_docks();
     app.stream_tiles();
     return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -1791,7 +1807,8 @@ int main(int argc, char **argv) {
                 // The docks this vehicle's cameras see: its own alone unless --dock-markers-visible
                 // all (TASK-2609), exactly as its pilot camera draws them.
                 const auto markers = app.docks ? app.docks->seen_by(v.id) : nullptr;
-                return app.still_service->render(pose, r, markers.get());
+                const auto docks = app.docks ? app.docks->markers() : nullptr; // none built over (TASK-3069)
+                return app.still_service->render(pose, r, markers.get(), docks.get());
             };
         }
         if (app.render_service) {
