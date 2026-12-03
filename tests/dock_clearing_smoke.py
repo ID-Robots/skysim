@@ -15,7 +15,7 @@ lockstep (tests/dock_marker_smoke.py's), the gimbal straight down:
   - the vehicle lets down onto the dock, through where the roof was, and rests on the ground.
 Exits 77 (skipped) without OpenCV's aruco module.
 
-Usage: python3 tests/dock_clearing_smoke.py <path-to-skysim> <path-to-tile_cooker> [--frames DIR]
+Usage: python3 tests/dock_clearing_smoke.py <path-to-skysim> <path-to-tile_cooker> [--frames DIR] [--quick]
 """
 from __future__ import annotations
 
@@ -128,6 +128,8 @@ def main() -> int:
     parser.add_argument("sim")
     parser.add_argument("cooker")
     parser.add_argument("--frames", help="keep the pictures here")
+    parser.add_argument("--quick", action="store_true",
+                        help="30 m and the dock moved 15 m east only (the coverage build, whose -O0 renders are slow)")
     args = parser.parse_args()
     if not dms.HAVE_CV:
         print("dock_clearing_smoke: SKIP (no cv2.aruco)")
@@ -154,7 +156,7 @@ def main() -> int:
             f = WIDTH / 2 / math.tan(math.radians(HFOV / 2))
             sitl = dms.FakeSitl(9002 + 10 * INSTANCE)
             sitl.start()
-            for height in (30.0, 10.0, 3.0):
+            for height in (30.0,) if args.quick else (30.0, 10.0, 3.0):
                 check(sitl.hold(height), f"hovering at {height:g} m over the dock")
                 fresh_camera()
                 state = sitl.snapshot() or {}
@@ -168,8 +170,9 @@ def main() -> int:
                           f"{seen['kind']} at {height:g} m decodes the dock: {seen['ids']}{seen['note']}")
             # The RTL approach from the side: the dock 15 m east, then 12 m south of the vehicle at 30 m,
             # moved there over the API (the clearing goes with it).
-            check(sitl.hold(30.0), "back at 30 m")
-            for north, east in ((0.0, 15.0), (-12.0, 0.0)):
+            if not args.quick:
+                check(sitl.hold(30.0), "back at 30 m")
+            for north, east in ((0.0, 15.0),) if args.quick else ((0.0, 15.0), (-12.0, 0.0)):
                 moved = dms.api(API_PORT, "POST", f"/instances/{INSTANCE}/camera/dock",
                                 json.dumps({"north_m": north, "east_m": east}).encode())
                 check(moved["pose"]["east_m"] == east and moved["pose"]["north_m"] == north,
