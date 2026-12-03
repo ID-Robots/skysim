@@ -94,17 +94,32 @@ def dock_seen(frames: str | None, tag: str, ids: tuple[int, ...]) -> list[dict]:
         # The pilot camera's first frame from a new pose can be a cold one (its ground cache puts
         # tiles off, and the landing camera switches its size near the dock): it refines the
         # picture over the next frames, so it gets a few. A still is drawn whole every time.
+        # OpenCV's default DetectorParameters as aruco_landing uses them, then
+        # minMarkerDistanceRate 0.04, the setting docs/DOCK_MARKER.md finds the inner marker with:
+        # either decodes a marker that is in sight, and neither a roof.
         found: dict = {}
         hit = None
+        grey = None
+        rate = None
         for _ in range(6 if kind == "camera" else 1):
             grey = picture(path, frames, f"{kind}_{tag}.jpg")
-            found = dms.detect(grey, None) if grey is not None else {}
-            hit = next((i for i in ids if i in found), None)
+            for rate in (None, 0.04):
+                found = dms.detect(grey, rate) if grey is not None else {}
+                hit = next((i for i in ids if i in found), None)
+                if hit is not None:
+                    break
             if hit is not None:
                 break
             time.sleep(0.5)
         centre = found[hit].mean(axis=0).tolist() if hit is not None else None
-        out.append({"kind": kind, "ids": sorted(found), "centre": centre})
+        note = "" if rate is None else f" (minMarkerDistanceRate {rate})"
+        if hit is None and grey is not None:
+            h, w = grey.shape
+            middle = grey[h // 2 - 40:h // 2 + 40, w // 2 - 40:w // 2 + 40]
+            note = f" (picture {w}x{h}, mean {grey.mean():.0f}, middle {middle.mean():.0f})"
+            if kind == "camera":
+                note += f" camera {json.dumps(dms.api(API_PORT, 'GET', f'/instances/{INSTANCE}/camera').get('now'))}"
+        out.append({"kind": kind, "ids": sorted(found), "centre": centre, "note": note})
     return out
 
 
@@ -149,7 +164,8 @@ def main() -> int:
                           f"the rangefinder reads the ground at 30 m ({rng}), not the roof at 22 m")
                 ids = (228,) if height >= 30.0 else (228, 11)
                 for seen in dock_seen(args.frames, f"{height:g}m", ids):
-                    check(seen["centre"] is not None, f"{seen['kind']} at {height:g} m decodes the dock: {seen['ids']}")
+                    check(seen["centre"] is not None,
+                          f"{seen['kind']} at {height:g} m decodes the dock: {seen['ids']}{seen['note']}")
             # The RTL approach from the side: the dock 15 m east, then 12 m south of the vehicle at 30 m,
             # moved there over the API (the clearing goes with it).
             check(sitl.hold(30.0), "back at 30 m")
