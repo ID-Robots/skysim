@@ -103,6 +103,11 @@ class GroundCache {
         refinable_.store(true, std::memory_order_relaxed);
         return frame_.fetch_add(1, std::memory_order_relaxed) + 1;
     }
+    // The docks' clearings the ground is lit with (RasterScene::Clearings, TASK-3069): what lies
+    // over one casts no shadow. Different ones than the tiles were built with drop every tile. Call
+    // between frames, never while a Sampler of this cache is in use.
+    void set_clearings(const RasterScene::Clearings &clear);
+
     // Whether the frame begun last left a lighter-level tile it asked for unbuilt because its
     // budget was spent: drawn again from the same place, it would blend more of that level in.
     // Read after the frame is drawn.
@@ -177,6 +182,7 @@ class GroundCache {
 
     std::shared_ptr<const RasterScene> scene_;
     size_t budget_bytes_;
+    RasterScene::Clearings clear_; // set between frames only
     std::array<Shard, kShards> shards_;
     std::atomic<uint32_t> frame_{0};
     std::atomic<int> optional_budget_{0};

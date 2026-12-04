@@ -44,11 +44,12 @@ CameraConfig still_camera_config(const StillRequest &req);
 // pitch, stabilised, computed in radians (Camera::stabilised). ``followed`` says which.
 Quat still_attitude(const StillPose &pose, const StillRequest &req, CameraAngles &angles, bool &followed);
 
-// Draw one still from an explicit camera pose. caller_runs and markers (the dock markers on
-// the ground) as in Rasterizer::render.
+// Draw one still from an explicit camera pose. caller_runs, markers (the dock markers on the
+// ground) and clear_around (every dock, TASK-3069) as in Rasterizer::render.
 Image render_still(const RasterScene &scene, const Vec3 &position_ned, const Quat &camera_quat,
                    const StillRequest &req, core::ThreadPool *pool, bool caller_runs = true,
-                   std::vector<int32_t> *surface = nullptr, const GroundMarkers *markers = nullptr);
+                   std::vector<int32_t> *surface = nullptr, const GroundMarkers *markers = nullptr,
+                   const GroundMarkers *clear_around = nullptr);
 
 // Lower the calling thread's scheduling priority (nice +10). Background render workers call
 // it so that, on a box short of cores, the physics tick wins every contest for a CPU.
@@ -103,10 +104,12 @@ class StillService {
 
     // Takes a slot for the length of the render; kBusy when there is none. `markers`: the dock
     // markers on the ground (render/dock_marker.h), drawn like the pilot camera draws them — for a
-    // vehicle's still, the docks its own cameras see (DockBoard::seen_by).
-    StillFrame render(const StillPose &pose, const StillRequest &req, const GroundMarkers *markers = nullptr);
+    // vehicle's still, the docks its own cameras see (DockBoard::seen_by). `clear_around`: every
+    // dock, which no building stands on (DockBoard::markers, TASK-3069).
+    StillFrame render(const StillPose &pose, const StillRequest &req, const GroundMarkers *markers = nullptr,
+                      const GroundMarkers *clear_around = nullptr);
     StillFrame render(Lease &lease, const StillPose &pose, const StillRequest &req,
-                      const GroundMarkers *markers = nullptr);
+                      const GroundMarkers *markers = nullptr, const GroundMarkers *clear_around = nullptr);
 
   private:
     void release(int slot);

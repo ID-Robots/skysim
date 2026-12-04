@@ -28,6 +28,20 @@ struct WorldConfig {
     double gust_tau_s = 2.0;
 };
 
+// Open ground the static tiles may not stand on (TASK-3069): an axis-aligned square of NED
+// north/east, half_m each way from its centre, from the ground up to the sky. A dock pad.
+struct ClearSquare {
+    double north_m{0.0};
+    double east_m{0.0};
+    double half_m{0.0};
+
+    bool contains(double north, double east) const {
+        return north >= north_m - half_m && north <= north_m + half_m && east >= east_m - half_m &&
+               east <= east_m + half_m;
+    }
+    bool operator==(const ClearSquare &) const = default;
+};
+
 struct VehicleBodyParams {
     double mass_kg = 1.5;
     Vec3 half_extents_frd{0.18, 0.18, 0.07}; // box collision shape, FRD half sizes
@@ -64,6 +78,11 @@ class World {
     // Returns 0 on load failure.
     uint32_t add_static_tile(const std::filesystem::path &jshape);
     void remove_static_tile(uint32_t id);
+
+    // Squares of open ground (TASK-3069): inside one, a tile's faces neither collide with a
+    // vehicle nor stop a ray (rangefinders, sweep_path, raycast_surface), loaded or streamed in
+    // later; the ground plane still does. Replaces the previous set. Tick boundaries only.
+    void set_clearings(std::vector<ClearSquare> squares);
 
     // Rebuild the broadphase and reclaim its freed nodes. Call after a batch of tile
     // add/removes when the world is NOT being stepped.

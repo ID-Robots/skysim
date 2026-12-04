@@ -116,7 +116,8 @@ void GroundCache::build(Tile &tile, int level, int64_t ti, int64_t tj) const {
             const double e = (static_cast<double>(tj * kTile + lj) + 0.5) * s;
             double c[3];
             // The colour WorldTexture and the light give a pixel exactly this texel's size there.
-            scene_->lit_colour(kSurfaceGround, core::Vec3{n, e, 0.0}, s, c);
+            scene_->lit_colour(kSurfaceGround, core::Vec3{n, e, 0.0}, s, c,
+                               clear_.empty() ? nullptr : &clear_);
             uint16_t *out =
                 &tile.rgb[(static_cast<size_t>(li) * kTile + static_cast<size_t>(lj)) * kChannels];
             for (int k = 0; k < 3; ++k) {
@@ -410,6 +411,21 @@ void GroundCache::prepare(std::vector<uint64_t> &required, std::vector<uint64_t>
     } else {
         work(0, 1);
     }
+}
+
+void GroundCache::set_clearings(const RasterScene::Clearings &clear) {
+    if (clear == clear_) {
+        return;
+    }
+    clear_ = clear;
+    size_t dropped = 0;
+    for (Shard &shard : shards_) {
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        dropped += shard.tiles.size();
+        shard.tiles.clear();
+    }
+    tile_count_.fetch_sub(dropped, std::memory_order_relaxed);
+    evicted_.fetch_add(dropped, std::memory_order_relaxed);
 }
 
 void GroundCache::evict() {

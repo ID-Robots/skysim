@@ -8,6 +8,7 @@
 // albedo from the marker instead of the ground texture, then is lit like any other ground. So a
 // marker costs nothing while no camera draws a frame, and a frame that does not see one pays a
 // bounding-box test per ground pixel per marker in shot.
+#include "core/world.h"
 #include "render/camera.h"
 #include "render/dock.h"
 
@@ -91,6 +92,28 @@ struct GroundMarker {
 };
 using GroundMarkers = std::vector<GroundMarker>;
 
+// A dock is open ground (TASK-3069): no building of the tiles — an OSM block, a scanned face —
+// stands on it or over it, so the marker can be seen from above at any height and approached at
+// an angle, and a vehicle lands on the ground beside it. This much is cleared round the plate at
+// any yaw (its half diagonal is under 0.75 of the outer marker's side), each way.
+inline constexpr double kDockClearMarginM = 5.0;
+
+// The square of open ground around a dock (core::ClearSquare: north-south and east-west).
+inline core::ClearSquare dock_clearing(const DockPose &pose, const DockMarkerSpec &spec) {
+    return {pose.north_m, pose.east_m, 0.75 * spec.outer_size_m + kDockClearMarginM};
+}
+
+// Every marker's square, in order; none for null.
+inline std::vector<core::ClearSquare> dock_clearings(const GroundMarkers *markers) {
+    std::vector<core::ClearSquare> out;
+    if (markers != nullptr) {
+        for (const GroundMarker &m : *markers) {
+            out.push_back(dock_clearing(m.pose, m.spec));
+        }
+    }
+    return out;
+}
+
 // The markers one frame can see, each with the screen box it can appear in: worked out once a
 // frame, so a ground pixel tests a box per marker in shot rather than doing any geometry.
 class MarkerView {
@@ -117,8 +140,9 @@ class MarkerView {
 
 // Every vehicle's dock, for the renderers and the control plane. A vehicle gets one at spawn, at
 // its home (where it spawned, heading north); the control plane can move it and put it back;
-// it goes with the vehicle. Not world state — no tick reads it — so any thread may use it: the
-// tick thread adds and removes, HTTP threads move and read, render threads take seen_by().
+// it goes with the vehicle. Not world state, so any thread may use it: the tick thread adds and
+// removes, and at a tick boundary takes markers() to clear the docks' ground (TASK-3069), HTTP
+// threads move and read, render threads take seen_by() and markers().
 class DockBoard {
   public:
     struct Entry {
