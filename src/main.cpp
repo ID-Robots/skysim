@@ -1085,6 +1085,7 @@ struct App {
                 }
 
                 if (world) {
+                    clear_docks(); // a dock moved earlier in this drain is already open ground
                     result.hits = world->sweep_path(path->waypoints_ned, path->clearance_m);
                 }
                 path->done.set_value(std::move(result));

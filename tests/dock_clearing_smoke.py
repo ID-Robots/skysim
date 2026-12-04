@@ -195,7 +195,7 @@ def main() -> int:
             time.sleep(3.0)
             s = sitl.snapshot()
             h = -s["position"][2] if s else None
-            check(h is not None and h < 0.15, f"resting on the ground at the dock ({h})")
+            check(h is not None and abs(h) < 0.15, f"resting on the ground at the dock ({h})")
         finally:
             if sitl is not None:
                 sitl.done.set()

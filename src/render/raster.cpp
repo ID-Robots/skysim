@@ -73,6 +73,17 @@ std::vector<Polygon> outside(const std::vector<Polygon> &polygons, const core::C
         }
     };
     for (const Polygon &p : polygons) {
+        double lo_n = p[0][0], hi_n = p[0][0], lo_e = p[0][1], hi_e = p[0][1];
+        for (const Vec3 &v : p) {
+            lo_n = std::min(lo_n, v[0]);
+            hi_n = std::max(hi_n, v[0]);
+            lo_e = std::min(lo_e, v[1]);
+            hi_e = std::max(hi_e, v[1]);
+        }
+        if (hi_n < n0 || lo_n > n1 || hi_e < e0 || lo_e > e1) {
+            out.push_back(p); // clear of the square: whole
+            continue;
+        }
         keep(clip(p, 0, n1, true));
         keep(clip(p, 0, n0, false));
         const Polygon band = clip(clip(p, 0, n0, true), 0, n1, false);
@@ -537,6 +548,16 @@ void Rasterizer::transform(const RasterScene &scene, const Camera &camera,
         }
     };
 
+    // The box round every clearing: a triangle clear of it meets none of them, so the hot loop
+    // below looks at the clearings one by one only near a dock.
+    double clear_n0 = 1e300, clear_n1 = -1e300, clear_e0 = 1e300, clear_e1 = -1e300;
+    for (const core::ClearSquare &c : clear) {
+        clear_n0 = std::min(clear_n0, c.north_m - c.half_m);
+        clear_n1 = std::max(clear_n1, c.north_m + c.half_m);
+        clear_e0 = std::min(clear_e0, c.east_m - c.half_m);
+        clear_e1 = std::max(clear_e1, c.east_m + c.half_m);
+    }
+
     std::vector<Polygon> pieces;
     for (size_t i = 0; i < tris.size(); ++i) {
         const float dx = cx[i] - eye_x;
@@ -549,11 +570,14 @@ void Rasterizer::transform(const RasterScene &scene, const Camera &camera,
         }
         const auto &t = tris[i];
         bool cut = false;
-        for (const core::ClearSquare &c : clear) {
-            const double reach = c.half_m + radius[i];
-            if (std::fabs(cx[i] - c.north_m) < reach && std::fabs(cy[i] - c.east_m) < reach) {
-                cut = true;
-                break;
+        if (cx[i] + radius[i] > clear_n0 && cx[i] - radius[i] < clear_n1 && cy[i] + radius[i] > clear_e0 &&
+            cy[i] - radius[i] < clear_e1) {
+            for (const core::ClearSquare &c : clear) {
+                const double reach = c.half_m + radius[i];
+                if (std::fabs(cx[i] - c.north_m) < reach && std::fabs(cy[i] - c.east_m) < reach) {
+                    cut = true;
+                    break;
+                }
             }
         }
         if (!cut) {
