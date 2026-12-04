@@ -1,0 +1,8 @@
+{
+  "description": "One track at 40 m: B (12 m/s) starts 100 m behind A (4 m/s), catches it up and flies on 200 m past A's end point.",
+  "timeout_s": 150,
+  "drones": [
+    {"name": "A", "speed_mps": 4, "route": [[0, -100, 40], [0, 300, 40]]},
+    {"name": "B", "speed_mps": 12, "route": [[0, -200, 40], [0, 500, 40]]}
+  ]
+}

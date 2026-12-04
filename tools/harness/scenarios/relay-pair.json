@@ -1,0 +1,9 @@
+{
+  "description": "A relay pair: two drones fly side by side 20 m apart at 40 m, 8 m/s, on purpose. Their LoS is intended and counted apart from the unintended ones.",
+  "timeout_s": 120,
+  "intended_los": [["A", "B"]],
+  "drones": [
+    {"name": "A", "speed_mps": 8, "route": [[-10, -150, 40], [-10, 250, 40]]},
+    {"name": "B", "speed_mps": 8, "route": [[10, -150, 40], [10, 250, 40]]}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "description": "As many drones as the host runs stable, the dense-8/24 geometry (bluesky_drone_swarm.py, seed 7): 60 first, then fewer until one runs.",
+  "generator": "bluesky_ring",
+  "n": 60,
+  "fallback_n": [48, 40, 32],
+  "seed": 7,
+  "ring_m": 1500,
+  "heading_jitter_deg": 20,
+  "alt_ft": [300, 330, 360],
+  "speed_kt": [18, 28],
+  "duration_s": 300,
+  "timeout_s": 360,
+  "bluesky_reference": {"60": {"los_pairs": 87, "min_h_sep_m": 0.7}}
+}

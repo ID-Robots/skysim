@@ -1,0 +1,12 @@
+{
+  "description": "Dense random fleet, the geometry of bluesky_drone_swarm.py: seed 7, start on a 1.5 km ring around the map anchor, heading through the centre +-20 deg, 300/330/360 ft (91/101/110 m) AGL, 18-28 kt (9.3-14.4 m/s), 300 s.",
+  "generator": "bluesky_ring",
+  "n": 24,
+  "seed": 7,
+  "ring_m": 1500,
+  "heading_jitter_deg": 20,
+  "alt_ft": [300, 330, 360],
+  "speed_kt": [18, 28],
+  "duration_s": 300,
+  "timeout_s": 360, "bluesky_reference": {"24": {"los_pairs": 12, "min_h_sep_m": 6.2}}
+}
