@@ -375,7 +375,14 @@ void World::remove_static_tile(uint32_t id) {
     impl_->static_tiles.erase(it);
 }
 
-void World::set_clearings(std::vector<ClearSquare> squares) { impl_->clearings = std::move(squares); }
+void World::set_clearings(std::vector<ClearSquare> squares) {
+    impl_->clearings = std::move(squares);
+    // Jolt keeps a contact a vehicle rests on from step to step without asking OnContactValidate
+    // again; drop those, so the next step asks every vehicle's contacts under the new squares.
+    for (const auto &entry : impl_->vehicles) {
+        impl_->bodies().InvalidateContactCache(entry.second.body);
+    }
+}
 
 std::vector<World::Triangle> World::collect_static_triangles() const {
     std::vector<Triangle> out;

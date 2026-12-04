@@ -181,6 +181,25 @@ int main() {
         CHECK(std::abs(w.raycast({50.0, 0.0, -40.0}, {0.0, 0.0, 1.0}, 100.0) - 10.0) < 0.01);
     }
 
+    // --- (e) A dock that arrives under a vehicle at rest on the roof opens the ground under it
+    // too: the contact it rested on goes with the building. ---
+    {
+        skysim::core::VehicleBodyParams p;
+        p.start_pos_ned = {50.0, 0.0, -32.0};
+        const uint32_t id = w.add_vehicle(p);
+        for (int i = 0; i < 4000; ++i) { // 5 s
+            w.step();
+        }
+        CHECK(std::abs(w.get_state(id).pos_ned[2] + 30.0 + p.half_extents_frd[2]) < 0.05); // on the roof
+        w.set_clearings({skysim::core::ClearSquare{50.0, 0.0, 5.75}});
+        for (int i = 0; i < 4000; ++i) {
+            w.step();
+        }
+        CHECK(std::abs(w.get_state(id).pos_ned[2] + p.half_extents_frd[2]) < 0.05); // on the ground
+        w.remove_vehicle(id);
+        w.set_clearings({});
+    }
+
     if (g_failures == 0) {
         std::printf("test_collision: all checks OK\n");
         return 0;
