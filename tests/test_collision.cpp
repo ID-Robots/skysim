@@ -165,6 +165,9 @@ int main() {
         CHECK(w.raycast_surface({50.0, 0.0, -40.0}, {0.0, 0.0, 1.0}, 100.0).is_ground);
         CHECK(std::abs(w.raycast({50.0, 10.0, -40.0}, {0.0, 0.0, 1.0}, 100.0) - 10.0) <
               0.01); // roof beside it
+        // A mission leg straight down onto the dock is clear; the same leg beside it meets the roof.
+        CHECK(w.sweep_path({{50.0, 0.0, -40.0}, {50.0, 0.0, -1.0}}, 0.5).empty());
+        CHECK(w.sweep_path({{50.0, 10.0, -40.0}, {50.0, 10.0, -1.0}}, 0.5).size() == 1);
         // Let down 2 m above the roof, a vehicle comes to rest on the ground under it.
         skysim::core::VehicleBodyParams p;
         p.start_pos_ned = {50.0, 0.0, -32.0};
