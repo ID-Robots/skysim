@@ -74,6 +74,8 @@ SPAWN_SPACING_M = -2.0      # skysim --spacing: westward; every column to 140 m 
 #                             of buildings (POST /mission/check, 1 m clearance): 71 drones
 TRANSIT_BASE_M = 65.0       # above every building within 1.6 km of the anchor (54 m)
 TRANSIT_STEP_M = 2.5
+TRANSIT_CLEAR_M = 5.0       # lowest transit level above the highest start point
+DESCENT_NEAR_M = 20.0       # start points closer than this take their vertical move in turn
 TRANSIT_SPEED_MPS = 15.0
 SETTLE_S = 3.0
 
@@ -321,6 +323,7 @@ class FleetVehicle:
     disarmed_t: float | None = None
     phase: str = "boot"
     error: str | None = None
+    descend_after: list[str] = field(default_factory=list)  # descent_waits()
 
     @property
     def last_seq(self) -> int:
@@ -417,6 +420,11 @@ class Run:
                 raise TimeoutError(f"{what} not reached within {sim_timeout:.0f} s sim")
             self.pump(fv, 0.2)
 
+    def at_start(self, names: list[str]) -> bool:
+        with self.lock:
+            done = self.gates.get("at start", set())
+            return all(n in done for n in names)
+
     def gate(self, fv: FleetVehicle, name: str, sim_timeout: float) -> None:
         with self.lock:
             self.gates.setdefault(name, set()).add(fv.plan.name)
@@ -494,6 +502,10 @@ def fly(r: Run, fv: FleetVehicle) -> None:
 
         fv.phase = "transit"
         r.wait_for(fv, above_start, dist / TRANSIT_SPEED_MPS * 2 + 90, "above start point")
+        if fv.descend_after:
+            fv.phase = "waiting to descend"
+            r.wait_for(fv, lambda: r.at_start(fv.descend_after), a.gate_timeout,
+                       f"{', '.join(fv.descend_after)} on start point")
         goto(fv.v, sn - hn, se - he, -salt)
 
         def on_start() -> bool:
@@ -540,13 +552,34 @@ def fly(r: Run, fv: FleetVehicle) -> None:
             print(f"  [{fv.plan.name}] {fv.error}", flush=True)
 
 
+def transit_order(plans: list[DronePlan]) -> list[int]:
+    """Plan indices from the lowest start altitude up (ties by index)."""
+    return sorted(range(len(plans)), key=lambda i: (plans[i].route[0][2], i))
+
+
 def transit_altitudes(plans: list[DronePlan]) -> list[float]:
-    """A level per drone, lowest for the lowest start altitude (shorter final descents)."""
-    order = sorted(range(len(plans)), key=lambda i: (plans[i].route[0][2], i))
+    """A level per drone, lowest for the lowest start altitude (shorter final descents).
+    Every level is above every start point, so a drone hovering on its start is never in
+    another drone's transit or on its way down from a lower level."""
+    base = max([TRANSIT_BASE_M] + [p.route[0][2] + TRANSIT_CLEAR_M for p in plans])
     alts = [0.0] * len(plans)
-    for rank, i in enumerate(order):
-        alts[i] = TRANSIT_BASE_M + TRANSIT_STEP_M * rank
+    for rank, i in enumerate(transit_order(plans)):
+        alts[i] = base + TRANSIT_STEP_M * rank
     return alts
+
+
+def descent_waits(plans: list[DronePlan]) -> list[list[str]]:
+    """Per drone, the drones with a lower start (lower transit level) whose start point is
+    within DESCENT_NEAR_M: it starts down only after they are on their start points, so it
+    never descends onto one of them and they never descend through it."""
+    rank = {i: r for r, i in enumerate(transit_order(plans))}
+    waits: list[list[str]] = []
+    for i, p in enumerate(plans):
+        sn, se = p.route[0][0], p.route[0][1]
+        waits.append([q.name for j, q in enumerate(plans)
+                      if rank[j] < rank[i]
+                      and math.hypot(q.route[0][0] - sn, q.route[0][1] - se) < DESCENT_NEAR_M])
+    return waits
 
 
 def preflight(args: argparse.Namespace, plans: list[DronePlan], alts: list[float],
@@ -600,6 +633,7 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
     args.base_instance = base
     truth = os.path.join(run_dir, "truth.csv")
     alts = transit_altitudes(plans)
+    waits = descent_waits(plans)
     procs = Procs(args, run_dir)
     fleet: list[FleetVehicle] = []
     run: Run | None = None
@@ -621,7 +655,8 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
         for i, plan in enumerate(plans):
             inst = args.base_instance + i
             proc = procs.sitl(inst)
-            fv = FleetVehicle(plan, inst, i, alts[i], Vehicle(inst, proc))
+            fv = FleetVehicle(plan, inst, i, alts[i], Vehicle(inst, proc),
+                              descend_after=waits[i])
             fv.items = mission_items(plan)
             fleet.append(fv)
         run = Run(args, fleet, os.path.join(run_dir, "polls.jsonl"))
