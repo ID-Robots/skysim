@@ -955,6 +955,9 @@ void RenderService::run() {
             // so a parked vehicle's picture stays current — and re-sent — until a dock in it moves.
             const std::shared_ptr<const GroundMarkers> markers =
                 cfg_.docks ? cfg_.docks->seen_by(pose->vehicle_id) : nullptr;
+            // Every dock, drawn here or not: no building stands on one (TASK-3069). A parked
+            // picture is not redrawn for another dock's clearing; it is when the vehicle moves.
+            const std::shared_ptr<const GroundMarkers> docks = cfg_.docks ? cfg_.docks->markers() : nullptr;
             Drawn &d = last[pose->vehicle_id];
             const CameraMode &mode = w.draw.mode;
             const std::pair<int, int> &picture = w.draw.picture;
@@ -973,8 +976,8 @@ void RenderService::run() {
                                                               pose->gimbal_yaw_rad, pose->gimbal_pitch_rad)
                                           : Camera(cam, pose->position_ned, pose->quat_ned_frd);
                 const Rasterizer raster(cam);
-                Image image =
-                    raster.render(*scene_, camera, pool_.get(), nullptr, true, markers.get(), ground_.get());
+                Image image = raster.render(*scene_, camera, pool_.get(), nullptr, true, markers.get(),
+                                            ground_.get(), docks.get());
                 if (mode.width != picture.first || mode.height != picture.second) {
                     // Drawn smaller (or larger) than the picture: every frame of a vehicle is its
                     // picture's size, whatever mode drew it.

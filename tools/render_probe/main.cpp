@@ -227,8 +227,9 @@ int main(int argc, char **argv) {
     const int frames = std::max(1, o.repeat);
     for (int i = 0; i < frames; ++i) {
         const auto t = Clock::now();
+        // No building stands on the dock (TASK-3069), as in the server.
         image = o.raster ? raster.render(*scene, camera, workers, nullptr, true, o.dock ? &markers : nullptr,
-                                         cache.get())
+                                         cache.get(), o.dock ? &markers : nullptr)
                          : renderer.render(world, 0, pos, attitude, workers);
         if (cache) {
             cache->evict();

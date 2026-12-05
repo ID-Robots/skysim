@@ -10,6 +10,8 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollector.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -133,6 +135,27 @@ class EnqueueOnlyContactListener final : public JPH::ContactListener {
         }
     }
 
+    // A tile's face inside a clearing (World::set_clearings, TASK-3069) is not there for a vehicle.
+    // Body 2 is the static one of a pair (Jolt orders a pair by motion type).
+    JPH::ValidateResult OnContactValidate(const JPH::Body &, const JPH::Body &body2, JPH::RVec3Arg base,
+                                          const JPH::CollideShapeResult &hit) override {
+        if (clearings->empty() || tiles->count(body2.GetID().GetIndexAndSequenceNumber()) == 0) {
+            return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+        }
+        const JPH::RVec3 p = base + hit.mContactPointOn2;
+        const Vec3 ned = from_jolt(JPH::Vec3(p));
+        for (const ClearSquare &c : *clearings) {
+            if (c.contains(ned[0], ned[1])) {
+                return JPH::ValidateResult::RejectContact;
+            }
+        }
+        return JPH::ValidateResult::AcceptContact;
+    }
+
+    // Set once by World, read during Update (no writer then).
+    const std::vector<ClearSquare> *clearings{nullptr};
+    const std::unordered_set<uint32_t> *tiles{nullptr};
+
     // Drain on the tick thread after PhysicsSystem::Update returns (no callbacks running).
     template <typename Fn> void drain(Fn &&fn) {
         const size_t n = std::min(count_.exchange(0, std::memory_order_relaxed), events_.size());
@@ -167,6 +190,7 @@ struct World::Impl {
     // Body indices of resident tiles, so contact attribution can distinguish a
     // building strike from an ordinary ground touch without a linear scan.
     std::unordered_set<uint32_t> tile_body_indices;
+    std::vector<ClearSquare> clearings; // open ground over which tiles are not there (TASK-3069)
     // BodyID (index+sequence) -> vehicle id, so contact-event attribution is O(1) per contact
     // instead of an O(vehicles) linear scan (matters when many contacts fire in one step).
     std::unordered_map<uint32_t, uint32_t> body_to_vehicle;
@@ -188,6 +212,50 @@ struct World::Impl {
 
     JPH::BodyInterface &bodies() { return physics->GetBodyInterface(); }
     const JPH::BodyInterface &bodies() const { return physics->GetBodyInterface(); }
+
+    // NarrowPhaseQuery::CastRay's closest hit, passing over a tile's faces inside a clearing.
+    bool cast_ray(const JPH::RRayCast &ray, JPH::RayCastResult &hit,
+                  const JPH::BroadPhaseLayerFilter &bp_filter, const JPH::ObjectLayerFilter &object_filter,
+                  const JPH::BodyFilter &body_filter) const {
+        if (clearings.empty()) {
+            return physics->GetNarrowPhaseQuery().CastRay(ray, hit, bp_filter, object_filter, body_filter);
+        }
+        class Closest final : public JPH::CastRayCollector {
+          public:
+            Closest(const Impl &impl, const JPH::RRayCast &ray, JPH::RayCastResult &hit)
+                : impl_(impl), ray_(ray), hit_(hit) {}
+            void AddHit(const JPH::RayCastResult &r) override {
+                if (r.mFraction >= hit_.mFraction ||
+                    (impl_.tile_body_indices.count(r.mBodyID.GetIndexAndSequenceNumber()) != 0 &&
+                     cleared(ray_.GetPointOnRay(r.mFraction)))) {
+                    return;
+                }
+                hit_ = r;
+                found = true;
+                UpdateEarlyOutFraction(r.mFraction);
+            }
+            bool found{false};
+
+          private:
+            bool cleared(const JPH::RVec3 &p) const {
+                const Vec3 ned = from_jolt(JPH::Vec3(p));
+                for (const ClearSquare &c : impl_.clearings) {
+                    if (c.contains(ned[0], ned[1])) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            const Impl &impl_;
+            const JPH::RRayCast &ray_;
+            JPH::RayCastResult &hit_;
+        };
+        Closest closest(*this, ray, hit);
+        JPH::RayCastSettings settings;
+        settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces); // as the single-hit CastRay
+        physics->GetNarrowPhaseQuery().CastRay(ray, settings, closest, bp_filter, object_filter, body_filter);
+        return closest.found;
+    }
 };
 
 World::World(const WorldConfig &cfg) : impl_(std::make_unique<Impl>()), dt_s_(cfg.dt_s) {
@@ -214,6 +282,8 @@ World::World(const WorldConfig &cfg) : impl_(std::make_unique<Impl>()), dt_s_(cf
                          impl_->obj_vs_bp, impl_->obj_pair);
     // NED gravity (0,0,+g) is Jolt (0,-g,0) — Jolt's default, but set it explicitly.
     impl_->physics->SetGravity(JPH::Vec3(0.0f, -static_cast<float>(kGravity), 0.0f));
+    impl_->contacts.clearings = &impl_->clearings;
+    impl_->contacts.tiles = &impl_->tile_body_indices;
     impl_->physics->SetContactListener(&impl_->contacts);
 
     impl_->wind_steady = cfg.wind_steady_ned;
@@ -305,6 +375,15 @@ void World::remove_static_tile(uint32_t id) {
     impl_->static_tiles.erase(it);
 }
 
+void World::set_clearings(std::vector<ClearSquare> squares) {
+    impl_->clearings = std::move(squares);
+    // Jolt keeps a contact a vehicle rests on from step to step without asking OnContactValidate
+    // again; drop those, so the next step asks every vehicle's contacts under the new squares.
+    for (const auto &entry : impl_->vehicles) {
+        impl_->bodies().InvalidateContactCache(entry.second.body);
+    }
+}
+
 std::vector<World::Triangle> World::collect_static_triangles() const {
     std::vector<Triangle> out;
     const JPH::BodyInterface &bodies = impl_->bodies();
@@ -368,7 +447,7 @@ double World::raycast(const Vec3 &origin_ned, const Vec3 &dir_ned, double max_di
     const JPH::ObjectLayerFilter any_object;
     const JPH::BroadPhaseLayerFilter &bp_filter = static_only ? static_bp : any_bp;
     const JPH::ObjectLayerFilter &object_filter = static_only ? static_objects : any_object;
-    if (impl_->physics->GetNarrowPhaseQuery().CastRay(ray, hit, bp_filter, object_filter, body_filter)) {
+    if (impl_->cast_ray(ray, hit, bp_filter, object_filter, body_filter)) {
         return hit.mFraction * max_dist_m;
     }
     return -1.0;
@@ -391,7 +470,7 @@ World::RayHit World::raycast_surface(const Vec3 &origin_ned, const Vec3 &dir_ned
     const JPH::IgnoreSingleBodyFilter body_filter(ignore);
     const JPH::BroadPhaseLayerFilter any_bp;
     const JPH::ObjectLayerFilter any_object;
-    if (!impl_->physics->GetNarrowPhaseQuery().CastRay(ray, hit, any_bp, any_object, body_filter)) {
+    if (!impl_->cast_ray(ray, hit, any_bp, any_object, body_filter)) {
         return out;
     }
 

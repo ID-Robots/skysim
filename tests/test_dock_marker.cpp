@@ -463,6 +463,84 @@ void test_marker_skips_ground_cache() {
     }
 }
 
+// A closed box, `height` m tall on the ground: an OSM block as the cooker extrudes one (NED).
+std::vector<core::World::Triangle> block(double n0, double n1, double e0, double e1, double height) {
+    const double z = -height;
+    const render::Vec3 v[8] = {{n0, e0, 0.0}, {n0, e1, 0.0}, {n1, e1, 0.0}, {n1, e0, 0.0},
+                               {n0, e0, z},   {n0, e1, z},   {n1, e1, z},   {n1, e0, z}};
+    const int quads[6][4] = {{0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6},
+                             {3, 0, 4, 7}, {4, 5, 6, 7}, {3, 2, 1, 0}};
+    std::vector<core::World::Triangle> out;
+    for (const auto &q : quads) {
+        out.push_back({v[q[0]], v[q[1]], v[q[2]], false});
+        out.push_back({v[q[0]], v[q[2]], v[q[3]], false});
+    }
+    return out;
+}
+
+// A dock is open ground (TASK-3069). On dev "dock 1" lay under an 8 m OSM block, and from 30 m
+// the camera saw its roof: no marker. With the docks to clear, no face of the block is drawn over
+// one, nor shades it, from straight above or 15 m off; the rest of the block is drawn as before.
+void test_no_building_on_dock() {
+    auto scene = std::make_shared<render::RasterScene>();
+    scene->build(block(-30.0, 30.0, -30.0, 30.0, 8.0));
+    const render::GroundMarkers docks{render::GroundMarker{1, DockPose{}, DockMarkerSpec{}, nullptr}};
+    const auto clear = render::dock_clearings(&docks);
+    CHECK(clear.size() == 1 && clear[0].half_m == 5.75 && clear[0].north_m == 0.0 && clear[0].east_m == 0.0);
+    render::CameraConfig cfg;
+    cfg.width = 320;
+    cfg.height = 180;
+    cfg.fov_deg = 81.0;
+    const render::Quat nadir = render::camera_quat_from_angles(0.0, -90.0, 0.0);
+    const render::Rasterizer raster(cfg);
+    // What a pixel over ground point (north, east) shows, with and without the docks to clear.
+    const auto seen = [&](const render::Camera &camera, double north, double east, bool clearing,
+                          render::GroundCache *cache) {
+        double px = 0.0;
+        double py = 0.0;
+        CHECK(camera.project({north, east, 0.0}, px, py));
+        std::vector<int32_t> surface;
+        raster.render(*scene, camera, nullptr, &surface, true, &docks, cache, clearing ? &docks : nullptr);
+        return surface[static_cast<size_t>(py) * cfg.width + static_cast<size_t>(px)];
+    };
+    for (const render::Vec3 &eye : {render::Vec3{0.0, 0.0, -30.0}, render::Vec3{0.0, 15.0, -30.0},
+                                    render::Vec3{-12.0, 0.0, -30.0}, render::Vec3{0.0, 0.0, -10.0}}) {
+        const render::Camera camera = render::Camera::with_attitude(cfg, eye, nadir);
+        CHECK(seen(camera, 0.0, 0.0, false, nullptr) >= 0); // the roof hides the dock
+        CHECK(seen(camera, 0.0, 0.0, true, nullptr) == render::kSurfaceGround);
+        for (const double d : {-0.52, 0.52}) { // the plate's edges
+            CHECK(seen(camera, d, d, true, nullptr) == render::kSurfaceGround);
+        }
+        CHECK(seen(camera, 0.0, -8.0, true, nullptr) >= 0); // the block beyond the clearing stays
+    }
+    // Nor does the cut roof shade the dock: the sun (55 deg up) reaches it through the opening, as
+    // it would with the block built round the pad. Uncut, the roof over it is what shades it.
+    CHECK(scene->in_shadow({0.0, 0.0, 0.0}, render::kSurfaceGround));
+    CHECK(!scene->in_shadow({0.0, 0.0, 0.0}, render::kSurfaceGround, &clear));
+    // The pilot camera's ground cache, built for another clearing, is rebuilt when the docks move:
+    // ground at (-2, -2) is sunlit through a clearing about (-2, -2) and in the roof's shadow
+    // through the one about the dock.
+    const render::GroundMarkers elsewhere{
+        render::GroundMarker{1, DockPose{-2.0, -2.0, 0.0}, DockMarkerSpec{}, nullptr}};
+    const render::Camera camera = render::Camera::with_attitude(cfg, render::Vec3{0.0, 0.0, -20.0}, nadir);
+    render::GroundCache cache(scene, 0);
+    const render::Image before =
+        raster.render(*scene, camera, nullptr, nullptr, true, &docks, &cache, &elsewhere);
+    const render::Image cached =
+        raster.render(*scene, camera, nullptr, nullptr, true, &docks, &cache, &docks);
+    const render::Image plain =
+        raster.render(*scene, camera, nullptr, nullptr, true, &docks, nullptr, &docks);
+    double px = 0.0;
+    double py = 0.0;
+    CHECK(camera.project({-2.0, -2.0, 0.0}, px, py));
+    const size_t i = (static_cast<size_t>(py) * cfg.width + static_cast<size_t>(px)) * 3;
+    CHECK(before.rgb[i] > plain.rgb[i] + 20); // lit, then shaded
+    for (size_t c = 0; c < 3; ++c) {
+        CHECK(std::abs(int{cached.rgb[i + c]} - int{plain.rgb[i + c]}) <= 2);
+    }
+    CHECK(cache.stats().tiles_evicted > 0);
+}
+
 void test_board() {
     render::DockBoard board{DockMarkerSpec{}};
     CHECK(board.spec().outer_size_m == 1.0);
@@ -713,6 +791,7 @@ int main() {
     test_pose_math();
     test_frames();
     test_marker_skips_ground_cache();
+    test_no_building_on_dock();
     test_board();
     test_render_service_redraws_on_move();
     test_visibility_names();

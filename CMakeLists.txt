@@ -463,6 +463,14 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/dock_visibility_smoke.py $<TARGET_FILE:skysim>
                      --frames ${CMAKE_BINARY_DIR}/dock_visibility_frames ${_dock_smoke_args})
     set_tests_properties(dock_visibility_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    # A dock is open ground (TASK-3069): an 8 m block cooked over a vehicle's dock, as on dev's
+    # "dock 1". From 30, 10 and 3 m (30 m alone in the coverage build), and with the dock moved
+    # 15 m off, camera.jpg and still.jpg decode the marker; the rangefinder reads the ground, and
+    # the vehicle lands on it.
+    add_test(NAME dock_clearing_smoke
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/dock_clearing_smoke.py
+                     $<TARGET_FILE:skysim> $<TARGET_FILE:tile_cooker> ${_dock_smoke_args})
+    set_tests_properties(dock_clearing_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     # Per-vehicle camera modes and the landing camera (TASK-2661): spawn with a camera, change and
     # reset it over the API, and a vehicle flown up from its dock switches its RTSP picture size in
     # the landing zone and back above it, on one session.
@@ -484,7 +492,8 @@ if(Python3_FOUND)
         TIMEOUT 180
         RUN_SERIAL TRUE
     )
-    set_tests_properties(dock_marker_smoke dock_visibility_smoke PROPERTIES LABELS "happy-path" RUN_SERIAL TRUE)
+    set_tests_properties(dock_marker_smoke dock_visibility_smoke dock_clearing_smoke
+                         PROPERTIES LABELS "happy-path" RUN_SERIAL TRUE)
 endif()
 
 add_test(NAME performance_world

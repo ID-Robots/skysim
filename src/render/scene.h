@@ -59,17 +59,22 @@ class RasterScene {
     uint32_t building_of(size_t tri) const { return tri_building_[tri]; }
     const SurfaceFrame &frame_of(size_t tri) const { return frames_[tri_frame_[tri]]; }
 
+    // The lighting below takes the docks' clearings (dock_clearing, TASK-3069), when given: what of
+    // the scene lies over one is not there, and casts no shadow.
+    using Clearings = std::vector<core::ClearSquare>;
+
     // Albedo at a world point on triangle `tri`, or on the ground plane when tri < 0,
     // filtered for a pixel `footprint_m` across.
     void albedo(int tri, const core::Vec3 &p, double footprint_m, double out[3]) const;
 
     // Whether the sun is blocked at `p`: a ray from it towards the sun hits geometry.
     // `tri` is the triangle p lies on (-1 for the ground), which the ray must not hit.
-    bool in_shadow(const core::Vec3 &p, int tri) const;
+    bool in_shadow(const core::Vec3 &p, int tri, const Clearings *clear = nullptr) const;
 
     // What a camera sees at p before haze: albedo under sky light, plus sun where it reaches.
     // A function of the world point alone — the same from every camera.
-    void lit_colour(int tri, const core::Vec3 &p, double footprint_m, double out[3]) const;
+    void lit_colour(int tri, const core::Vec3 &p, double footprint_m, double out[3],
+                    const Clearings *clear = nullptr) const;
 
     // Whether triangle `tri` is ground: a horizontal face at ground level (a scanned tile's ground
     // mesh), textured as the ground it lies on — and so carrying what lies on the ground, like a
@@ -81,7 +86,7 @@ class RasterScene {
 
     // The light at p applied to an albedo already in `colour` (lit_colour without the albedo):
     // for something lying on a surface, like a dock marker on the ground.
-    void light(int tri, const core::Vec3 &p, double colour[3]) const;
+    void light(int tri, const core::Vec3 &p, double colour[3], const Clearings *clear = nullptr) const;
 
     // The triangle a point on a building lies on (within tolerance_m of its plane), or -1.
     int find_triangle(const core::Vec3 &p, double tolerance_m = 0.02) const;
@@ -97,7 +102,8 @@ class RasterScene {
   private:
     void build_identity();
     void build_grid();
-    bool ray_hits(size_t tri, const core::Vec3 &o, const core::Vec3 &d, double t_min) const;
+    bool ray_hits(size_t tri, const core::Vec3 &o, const core::Vec3 &d, double t_min,
+                  const Clearings *clear) const;
 
     std::vector<core::World::Triangle> tris_;
     std::vector<core::Vec3> normals_;
