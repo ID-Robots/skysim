@@ -1,3 +1,60 @@
 Conformance + scale harnesses. `conformance.py` is the acceptance gate (M2+).
 M4 adds `churn.py` (spawn/despawn under load) and `scale.py` (N vehicles, tick p99 report).
 Requires: ARDUPILOT_ROOT env var, `pip install pymavlink`.
+
+## Fleet deconfliction bench (`fleet_bench.py`, TASK-3080)
+
+N real ArduPilot SITL copters (`--model json`, one container or process each) in one skysim
+world, flying AUTO waypoint missions uploaded over MAVLink, judged on skysim's ground truth
+(`--truth-log` + the `midair_collisions` / `building_contacts` counters of `GET /vehicles`),
+never on the EKF. Metrics live in `fleet_metrics.py` (stdlib only, tested by
+`tests/fleet_metrics_test.py`).
+
+```bash
+cmake --build build --target skysim tile_cooker
+python3 tools/harness/fleet_bench.py --cook-world      # OSM buildings, 3.5 km round the anchor
+python3 tools/harness/fleet_bench.py --sitl-image <registry>/skyhub-sitl:dev-4ffeab5 \
+    --scenario head-on --scenario dense-24 --out build/fleet_bench/run1
+# later, with the gateway's AIRSPACE_BENCH_LOG (and {gateway drone_id: bench name} if needed);
+# one run directory, or the whole output directory (rewrites its results.json / .md):
+python3 tools/harness/fleet_bench.py --analyse build/fleet_bench/run1/dense-24 \
+    --alerts airspace_bench.jsonl --drone-map drones.json
+python3 tools/harness/fleet_bench.py --report build/fleet_bench/*/results.json --out docs/bench/x
+```
+
+Without `--sitl-image` it runs `$ARDUPILOT_ROOT/build/sitl/bin/arducopter`; `--sim-image`
+runs skysim from an image instead of `./build/skysim`. Containers are `fleetbench-skysim` and
+`fleetbench-sitl-<instance>` (native processes carry the same names as argv[0]); all are removed
+at the end, also on failure or Ctrl-C, and the bench refuses to start while any `fleetbench-*`
+container exists. Instances start at `--base-instance 120` (TCP 5760+10·I, UDP 9002+10·I);
+busy ports fail the scenario before anything starts.
+
+**Scenarios** (`scenarios/*.json`): `head-on`, `crossing-90`, `overtaking`, `climb-through`,
+`same-pad` (both missions end in NAV_LAND on one point), `relay-pair` (20 m apart on purpose,
+listed in `intended_los`), and the dense fleets `dense-8`, `dense-24`, `dense-max` (60 drones,
+then `fallback_n` until one runs). The dense ones are the geometry of the BlueSky reference
+(`bluesky_drone_swarm.py`): seed 7 with the same RNG calls in the same order, a 1.5 km ring
+around the map anchor, heading through the centre ±20°, 300/330/360 ft AGL, 18–28 kt, 300 s.
+A scenario that cannot run is reported with its reason, never skipped.
+
+**Setup is not measured.** skysim spawns every drone on a line at the anchor (2 m apart,
+westward). Each climbs to a level of its own (65 m + 2.5 m per drone), waits for the rest,
+flies in GUIDED to above its start point, moves vertically onto it and waits again. Then all
+switch to AUTO at once: t = 0. The window ends when every drone has finished, crashed or
+disarmed, or at `timeout_s`. SITLs run at speedup 1, so the fleet moves in real time (or
+slower, never faster) for a gateway watching it.
+
+**Metrics**: LoS = closer than `--pz-h` (30 m) horizontally AND `--pz-v` (15 m) vertically,
+truth sampled at `--truth-hz` (50); a pair counts once (BlueSky's `unique_los_pairs`). Mid-air
+crash = a truth touch (< 1 m) confirmed by `midair_collisions` rising on both drones; building
+crash = `building_contacts` rising (a wreck landing on a roof after its mid-air crash is listed
+apart). Missions finished = MISSION_ITEM_REACHED of the last item (a landing: disarmed on its
+pad). With `--alerts` (one JSON line per gateway alert/resolution event, `{ts, type, ...}`):
+lead time = event time minus the earliest alert naming its drones within look-ahead + 10 s
+before it; a false alarm is an alert with no LoS or crash of its drones in the look-ahead + 10 s
+after it. Alert wall-clock `ts` is mapped to sim time through the bench's own (wall, sim) samples.
+
+**World**: `--cook-world` fetches OpenStreetMap buildings (Overpass) and cooks them with
+`tools/cooker`, leaving out one outline: the stadium at the anchor (OSM relation 15441588). The cooker
+extrudes outer rings only, so the stadium became a solid 8 m box over the pitch, and skysim's
+spawn point (the anchor) is on the pitch, inside it.

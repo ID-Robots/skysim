@@ -1,0 +1,8 @@
+{
+  "description": "Two drones at 40 m crossing at 90 degrees over the anchor, both 10 m/s, both 150 m out.",
+  "timeout_s": 90,
+  "drones": [
+    {"name": "A", "speed_mps": 10, "route": [[0, -150, 40], [0, 150, 40]]},
+    {"name": "B", "speed_mps": 10, "route": [[-150, 0, 40], [150, 0, 40]]}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "description": "A crosses the anchor level at 40 m (10 m/s); B, below the crossing point, holds at 20 m for 7 s and then climbs to 60 m through A's altitude as A arrives.",
+  "timeout_s": 90,
+  "drones": [
+    {"name": "A", "speed_mps": 10, "route": [[0, -150, 40], [0, 150, 40]]},
+    {"name": "B", "speed_mps": 5, "hold_s": 7, "route": [[0, 0, 20], [0, 0, 60]]}
+  ]
+}

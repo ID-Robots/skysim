@@ -1,0 +1,2057 @@
+{
+ "date": "2026-12-04T02:00:10+02:00",
+ "host": {
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "cores": 16,
+  "ram_gb": 62.7,
+  "kernel": "6.8.0-149-generic",
+  "python": "3.12.3",
+  "loadavg_at_start": [
+   6.8,
+   12.42,
+   15.12
+  ]
+ },
+ "skysim": "40cb0aa1e0d2 (src/ last changed in 631584bca2f0), built from this repository",
+ "sitl": "image skyhub-sitl:dev-4ffeab5 (sha256:c9254078d31d)",
+ "tiles": "build/fleet_world/tiles",
+ "world": "OpenStreetMap buildings within 3500 m of the anchor (data of 2026-12-03T22:06:03Z), cooked by tools/cooker; stadium outline 15441588 left out (`fleet_bench.py --cook-world`)",
+ "params": {
+  "pz_h_m": 30.0,
+  "pz_v_m": 15.0,
+  "truth_hz": 50.0,
+  "lookahead_s": 30.0,
+  "contact_m": 1.0
+ },
+ "command": "python3 tools/harness/fleet_bench.py --sitl-image skyhub-sitl:dev-4ffeab5 --scenario head-on --scenario crossing-90 --scenario overtaking --scenario climb-through --scenario same-pad --scenario relay-pair --scenario dense-8 --scenario dense-24 --scenario dense-max --out build/fleet_bench/baseline-final",
+ "runs": [
+  {
+   "scenario": "head-on",
+   "label": "head-on",
+   "drones": 2,
+   "description": "Two drones on one line at one altitude (40 m), flying at each other at 10 m/s.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 1,
+    "midair_events": 1,
+    "midair_vehicles": 2,
+    "building": 0,
+    "midair": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "t": 19.5
+     }
+    ],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 18.04,
+      "end": 25.68,
+      "min_h_m": 0.39,
+      "min_v_m": 0.01,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.39,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 19.54,
+    "3d_m": 0.39,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 19.54
+   },
+   "truth_samples": 2108,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 39.9
+   },
+   "sim": {
+    "t0": 117.9,
+    "measured_s": 42.2,
+    "wall_setup_s": 118.8,
+    "wall_mission_s": 42.1,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "crossing-90",
+   "label": "crossing-90",
+   "drones": 2,
+   "description": "Two drones at 40 m crossing at 90 degrees over the anchor, both 10 m/s, both 150 m out.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 1,
+    "midair_events": 1,
+    "midair_vehicles": 2,
+    "building": 0,
+    "midair": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "t": 19.37
+     }
+    ],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 17.33,
+      "end": 22.83,
+      "min_h_m": 0.37,
+      "min_v_m": 0.0,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.37,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 19.43,
+    "3d_m": 0.37,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 19.43
+   },
+   "truth_samples": 2183,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 41.4
+   },
+   "sim": {
+    "t0": 118.16,
+    "measured_s": 43.7,
+    "wall_setup_s": 119.0,
+    "wall_mission_s": 43.7,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "overtaking",
+   "label": "overtaking",
+   "drones": 2,
+   "description": "One track at 40 m: B (12 m/s) starts 100 m behind A (4 m/s), catches it up and flies on 200 m past A's end point.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 1,
+    "midair_events": 1,
+    "midair_vehicles": 2,
+    "building": 0,
+    "midair": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "t": 18.11
+     }
+    ],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 14.49,
+      "end": 22.17,
+      "min_h_m": 0.07,
+      "min_v_m": 0.01,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.07,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 19.07,
+    "3d_m": 0.37,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 18.19
+   },
+   "truth_samples": 5395,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 105.6
+   },
+   "sim": {
+    "t0": 121.65,
+    "measured_s": 107.9,
+    "wall_setup_s": 122.5,
+    "wall_mission_s": 107.9,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "climb-through",
+   "label": "climb-through",
+   "drones": 2,
+   "description": "A crosses the anchor level at 40 m (10 m/s); B, below the crossing point, holds at 20 m for 7 s and then climbs to 60 m through A's altitude as A arrives.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 0,
+    "midair_events": 0,
+    "midair_vehicles": 0,
+    "building": 0,
+    "midair": [],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 16.47,
+      "end": 22.45,
+      "min_h_m": 0.09,
+      "min_v_m": 0.01,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.09,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 19.45,
+    "3d_m": 2.77,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 19.39
+   },
+   "truth_samples": 1982,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 37.6
+   },
+   "sim": {
+    "t0": 117.15,
+    "measured_s": 39.6,
+    "wall_setup_s": 118.0,
+    "wall_mission_s": 39.6,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "same-pad",
+   "label": "same-pad",
+   "drones": 2,
+   "description": "Two missions end on one pad at the anchor: A arrives at 30 m from the west, B at 50 m from the east, both 8 m/s over 80 m, and both land there.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 1,
+    "midair_events": 1,
+    "midair_vehicles": 2,
+    "building": 0,
+    "midair": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "t": 64.45
+     }
+    ],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 36.81,
+      "end": 71.01,
+      "min_h_m": 0.06,
+      "min_v_m": 0.14,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.02,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 15.75,
+    "3d_m": 0.17,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 66.17
+   },
+   "truth_samples": 3551,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 68.8
+   },
+   "sim": {
+    "t0": 115.39,
+    "measured_s": 71.0,
+    "wall_setup_s": 116.3,
+    "wall_mission_s": 71.0,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "relay-pair",
+   "label": "relay-pair",
+   "drones": 2,
+   "description": "A relay pair: two drones fly side by side 20 m apart at 40 m, 8 m/s, on purpose. Their LoS is intended and counted apart from the unintended ones.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 0,
+    "midair_events": 0,
+    "midair_vehicles": 0,
+    "building": 0,
+    "midair": [],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 0,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "A",
+       "B"
+      ],
+      "start": 0.0,
+      "end": 58.96,
+      "min_h_m": 19.97,
+      "min_v_m": 0.0,
+      "intended": true
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 19.97,
+    "horizontal_pair": [
+     "A",
+     "B"
+    ],
+    "horizontal_t": 53.68,
+    "3d_m": 19.97,
+    "3d_pair": [
+     "A",
+     "B"
+    ],
+    "3d_t": 53.68
+   },
+   "truth_samples": 2949,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 2,
+    "total": 2,
+    "unfinished": [],
+    "last_finish_t": 57.0
+   },
+   "sim": {
+    "t0": 116.66,
+    "measured_s": 59.0,
+    "wall_setup_s": 117.5,
+    "wall_mission_s": 59.0,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "dense-8",
+   "label": "dense-8",
+   "drones": 8,
+   "description": "Dense random fleet, the geometry of bluesky_drone_swarm.py: seed 7, start on a 1.5 km ring around the map anchor, heading through the centre +-20 deg, 300/330/360 ft (91/101/110 m) AGL, 18-28 kt (9.3-14.4 m/s), 300 s.",
+   "status": "ok",
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 0,
+    "midair_events": 0,
+    "midair_vehicles": 0,
+    "building": 0,
+    "midair": [],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 1,
+    "pairs_unintended": 1,
+    "episodes": 1,
+    "list": [
+     {
+      "vehicles": [
+       "OBS03",
+       "OBS06"
+      ],
+      "start": 144.05,
+      "end": 148.63,
+      "min_h_m": 10.79,
+      "min_v_m": 9.14,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 10.79,
+    "horizontal_pair": [
+     "OBS03",
+     "OBS06"
+    ],
+    "horizontal_t": 146.33,
+    "3d_m": 14.14,
+    "3d_pair": [
+     "OBS03",
+     "OBS06"
+    ],
+    "3d_t": 146.33
+   },
+   "truth_samples": 15584,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 8,
+    "total": 8,
+    "unfinished": [],
+    "last_finish_t": 309.4
+   },
+   "sim": {
+    "t0": 255.38,
+    "measured_s": 311.7,
+    "wall_setup_s": 256.3,
+    "wall_mission_s": 311.8,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "dense-24",
+   "label": "dense-24",
+   "drones": 24,
+   "description": "Dense random fleet, the geometry of bluesky_drone_swarm.py: seed 7, start on a 1.5 km ring around the map anchor, heading through the centre +-20 deg, 300/330/360 ft (91/101/110 m) AGL, 18-28 kt (9.3-14.4 m/s), 300 s.",
+   "status": "ok",
+   "bluesky_reference": {
+    "los_pairs": 12,
+    "min_h_sep_m": 6.2
+   },
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 0,
+    "midair_events": 0,
+    "midair_vehicles": 0,
+    "building": 0,
+    "midair": [],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": []
+   },
+   "los": {
+    "pairs": 15,
+    "pairs_unintended": 15,
+    "episodes": 15,
+    "list": [
+     {
+      "vehicles": [
+       "OBS01",
+       "OBS21"
+      ],
+      "start": 0.02,
+      "end": 14.16,
+      "min_h_m": 2.48,
+      "min_v_m": 9.13,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS22"
+      ],
+      "start": 32.7,
+      "end": 41.2,
+      "min_h_m": 8.88,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS06",
+       "OBS16"
+      ],
+      "start": 68.32,
+      "end": 71.56,
+      "min_h_m": 22.54,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS04",
+       "OBS15"
+      ],
+      "start": 93.2,
+      "end": 104.8,
+      "min_h_m": 18.13,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS21"
+      ],
+      "start": 110.68,
+      "end": 112.24,
+      "min_h_m": 21.77,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS20"
+      ],
+      "start": 112.72,
+      "end": 114.52,
+      "min_h_m": 16.25,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS13"
+      ],
+      "start": 113.88,
+      "end": 116.7,
+      "min_h_m": 14.05,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS22",
+       "OBS23"
+      ],
+      "start": 118.34,
+      "end": 121.56,
+      "min_h_m": 11.25,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS08",
+       "OBS21"
+      ],
+      "start": 123.32,
+      "end": 125.62,
+      "min_h_m": 14.13,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS08"
+      ],
+      "start": 131.34,
+      "end": 131.78,
+      "min_h_m": 29.58,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS03",
+       "OBS06"
+      ],
+      "start": 144.22,
+      "end": 148.82,
+      "min_h_m": 10.48,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS08",
+       "OBS19"
+      ],
+      "start": 148.58,
+      "end": 151.32,
+      "min_h_m": 23.06,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS15"
+      ],
+      "start": 163.02,
+      "end": 167.36,
+      "min_h_m": 22.79,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS03",
+       "OBS10"
+      ],
+      "start": 180.74,
+      "end": 206.86,
+      "min_h_m": 19.72,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS08"
+      ],
+      "start": 224.94,
+      "end": 229.12,
+      "min_h_m": 27.37,
+      "min_v_m": 0.0,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 2.48,
+    "horizontal_pair": [
+     "OBS01",
+     "OBS21"
+    ],
+    "horizontal_t": 7.36,
+    "3d_m": 9.48,
+    "3d_pair": [
+     "OBS01",
+     "OBS21"
+    ],
+    "3d_t": 7.36
+   },
+   "truth_samples": 15567,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 24,
+    "total": 24,
+    "unfinished": [],
+    "last_finish_t": 309.3
+   },
+   "sim": {
+    "t0": 269.16,
+    "measured_s": 311.4,
+    "wall_setup_s": 270.3,
+    "wall_mission_s": 311.9,
+    "realtime_factor": 1.0
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  },
+  {
+   "scenario": "dense-max",
+   "label": "dense-max",
+   "drones": 60,
+   "description": "As many drones as the host runs stable, the dense-8/24 geometry (bluesky_drone_swarm.py, seed 7): 60 first, then fewer until one runs.",
+   "status": "ok",
+   "bluesky_reference": {
+    "los_pairs": 87,
+    "min_h_sep_m": 0.7
+   },
+   "preflight_building_hits": [],
+   "crashes": {
+    "midair_pairs": 2,
+    "midair_events": 2,
+    "midair_vehicles": 4,
+    "building": 0,
+    "midair": [
+     {
+      "vehicles": [
+       "OBS23",
+       "OBS42"
+      ],
+      "t": 78.45
+     },
+     {
+      "vehicles": [
+       "OBS02",
+       "OBS57"
+      ],
+      "t": 114.03
+     }
+    ],
+    "midair_unattributed": [],
+    "building_list": [],
+    "wreck_on_building": [
+     {
+      "vehicle": "OBS02",
+      "t": 185.48
+     }
+    ]
+   },
+   "los": {
+    "pairs": 89,
+    "pairs_unintended": 89,
+    "episodes": 89,
+    "list": [
+     {
+      "vehicles": [
+       "OBS01",
+       "OBS21"
+      ],
+      "start": 0.01,
+      "end": 13.27,
+      "min_h_m": 4.56,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS04",
+       "OBS31"
+      ],
+      "start": 0.01,
+      "end": 13.13,
+      "min_h_m": 1.41,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS43"
+      ],
+      "start": 0.01,
+      "end": 6.21,
+      "min_h_m": 23.44,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS42"
+      ],
+      "start": 0.01,
+      "end": 12.87,
+      "min_h_m": 7.02,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS23",
+       "OBS39"
+      ],
+      "start": 0.01,
+      "end": 8.99,
+      "min_h_m": 16.4,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS25",
+       "OBS51"
+      ],
+      "start": 0.01,
+      "end": 8.37,
+      "min_h_m": 18.44,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS31",
+       "OBS59"
+      ],
+      "start": 0.01,
+      "end": 7.55,
+      "min_h_m": 14.57,
+      "min_v_m": 9.13,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS54",
+       "OBS56"
+      ],
+      "start": 0.01,
+      "end": 16.05,
+      "min_h_m": 3.76,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS18",
+       "OBS49"
+      ],
+      "start": 11.81,
+      "end": 71.99,
+      "min_h_m": 5.23,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS23",
+       "OBS31"
+      ],
+      "start": 12.57,
+      "end": 17.73,
+      "min_h_m": 23.28,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS12",
+       "OBS57"
+      ],
+      "start": 16.69,
+      "end": 29.51,
+      "min_h_m": 22.18,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS46",
+       "OBS47"
+      ],
+      "start": 17.89,
+      "end": 29.75,
+      "min_h_m": 10.93,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS31",
+       "OBS39"
+      ],
+      "start": 21.49,
+      "end": 36.03,
+      "min_h_m": 6.8,
+      "min_v_m": 9.13,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS44",
+       "OBS55"
+      ],
+      "start": 21.73,
+      "end": 27.47,
+      "min_h_m": 17.4,
+      "min_v_m": 9.13,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS38",
+       "OBS41"
+      ],
+      "start": 22.99,
+      "end": 35.27,
+      "min_h_m": 2.57,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS20",
+       "OBS32"
+      ],
+      "start": 31.09,
+      "end": 44.33,
+      "min_h_m": 25.52,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS22"
+      ],
+      "start": 32.67,
+      "end": 41.13,
+      "min_h_m": 9.39,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS15",
+       "OBS36"
+      ],
+      "start": 36.91,
+      "end": 54.43,
+      "min_h_m": 11.23,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS28",
+       "OBS42"
+      ],
+      "start": 41.85,
+      "end": 50.73,
+      "min_h_m": 7.58,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS14",
+       "OBS38"
+      ],
+      "start": 47.81,
+      "end": 48.57,
+      "min_h_m": 29.86,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS09",
+       "OBS37"
+      ],
+      "start": 49.39,
+      "end": 59.95,
+      "min_h_m": 13.4,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS01",
+       "OBS29"
+      ],
+      "start": 57.45,
+      "end": 107.27,
+      "min_h_m": 3.96,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS12",
+       "OBS58"
+      ],
+      "start": 66.57,
+      "end": 74.33,
+      "min_h_m": 9.97,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS06",
+       "OBS16"
+      ],
+      "start": 68.25,
+      "end": 71.35,
+      "min_h_m": 23.26,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS50"
+      ],
+      "start": 70.29,
+      "end": 76.29,
+      "min_h_m": 9.72,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS35",
+       "OBS37"
+      ],
+      "start": 75.49,
+      "end": 80.75,
+      "min_h_m": 26.84,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS23",
+       "OBS42"
+      ],
+      "start": 75.83,
+      "end": 81.35,
+      "min_h_m": 0.39,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS36",
+       "OBS41"
+      ],
+      "start": 77.93,
+      "end": 82.17,
+      "min_h_m": 4.09,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS15",
+       "OBS41"
+      ],
+      "start": 88.05,
+      "end": 91.97,
+      "min_h_m": 20.93,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS04",
+       "OBS15"
+      ],
+      "start": 92.93,
+      "end": 104.91,
+      "min_h_m": 17.06,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS27",
+       "OBS57"
+      ],
+      "start": 93.79,
+      "end": 98.15,
+      "min_h_m": 14.9,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS38",
+       "OBS51"
+      ],
+      "start": 94.85,
+      "end": 97.19,
+      "min_h_m": 19.86,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS36",
+       "OBS51"
+      ],
+      "start": 100.67,
+      "end": 101.99,
+      "min_h_m": 24.88,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS44",
+       "OBS48"
+      ],
+      "start": 104.19,
+      "end": 106.37,
+      "min_h_m": 24.49,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS26"
+      ],
+      "start": 106.11,
+      "end": 108.41,
+      "min_h_m": 1.2,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS18",
+       "OBS38"
+      ],
+      "start": 106.71,
+      "end": 109.49,
+      "min_h_m": 9.8,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS14",
+       "OBS37"
+      ],
+      "start": 109.01,
+      "end": 112.07,
+      "min_h_m": 11.75,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS21"
+      ],
+      "start": 110.53,
+      "end": 112.15,
+      "min_h_m": 20.97,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS26",
+       "OBS39"
+      ],
+      "start": 110.85,
+      "end": 113.83,
+      "min_h_m": 2.48,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS02",
+       "OBS57"
+      ],
+      "start": 112.71,
+      "end": 124.91,
+      "min_h_m": 0.41,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS20"
+      ],
+      "start": 112.73,
+      "end": 114.55,
+      "min_h_m": 16.24,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS13",
+       "OBS25"
+      ],
+      "start": 112.73,
+      "end": 115.79,
+      "min_h_m": 23.05,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS13"
+      ],
+      "start": 113.93,
+      "end": 116.83,
+      "min_h_m": 12.42,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS40",
+       "OBS54"
+      ],
+      "start": 114.51,
+      "end": 118.87,
+      "min_h_m": 5.58,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS40",
+       "OBS55"
+      ],
+      "start": 116.61,
+      "end": 119.11,
+      "min_h_m": 2.63,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS54",
+       "OBS55"
+      ],
+      "start": 116.75,
+      "end": 120.49,
+      "min_h_m": 13.69,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS15",
+       "OBS49"
+      ],
+      "start": 116.89,
+      "end": 119.11,
+      "min_h_m": 15.65,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS22",
+       "OBS23"
+      ],
+      "start": 118.23,
+      "end": 121.47,
+      "min_h_m": 10.9,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS46"
+      ],
+      "start": 118.29,
+      "end": 120.63,
+      "min_h_m": 0.28,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS16",
+       "OBS37"
+      ],
+      "start": 118.35,
+      "end": 124.11,
+      "min_h_m": 16.8,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS39"
+      ],
+      "start": 122.33,
+      "end": 124.17,
+      "min_h_m": 19.3,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS32"
+      ],
+      "start": 122.79,
+      "end": 124.45,
+      "min_h_m": 27.27,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS32",
+       "OBS39"
+      ],
+      "start": 122.89,
+      "end": 125.03,
+      "min_h_m": 16.47,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS08",
+       "OBS21"
+      ],
+      "start": 123.07,
+      "end": 125.37,
+      "min_h_m": 14.06,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS18",
+       "OBS26"
+      ],
+      "start": 123.37,
+      "end": 124.91,
+      "min_h_m": 23.94,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS18",
+       "OBS37"
+      ],
+      "start": 127.37,
+      "end": 129.85,
+      "min_h_m": 6.16,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS14",
+       "OBS42"
+      ],
+      "start": 127.51,
+      "end": 134.31,
+      "min_h_m": 21.58,
+      "min_v_m": 9.16,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS21",
+       "OBS49"
+      ],
+      "start": 127.95,
+      "end": 129.27,
+      "min_h_m": 26.54,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS05",
+       "OBS34"
+      ],
+      "start": 130.43,
+      "end": 133.31,
+      "min_h_m": 1.08,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS59"
+      ],
+      "start": 130.89,
+      "end": 133.71,
+      "min_h_m": 22.9,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS07",
+       "OBS08"
+      ],
+      "start": 130.99,
+      "end": 131.93,
+      "min_h_m": 28.18,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS21",
+       "OBS37"
+      ],
+      "start": 131.39,
+      "end": 133.51,
+      "min_h_m": 24.22,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS04",
+       "OBS54"
+      ],
+      "start": 132.21,
+      "end": 134.41,
+      "min_h_m": 18.93,
+      "min_v_m": 0.01,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS53"
+      ],
+      "start": 137.41,
+      "end": 138.55,
+      "min_h_m": 29.53,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS29",
+       "OBS41"
+      ],
+      "start": 141.95,
+      "end": 144.21,
+      "min_h_m": 17.74,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS25",
+       "OBS29"
+      ],
+      "start": 142.69,
+      "end": 145.35,
+      "min_h_m": 13.36,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS25",
+       "OBS41"
+      ],
+      "start": 142.75,
+      "end": 144.61,
+      "min_h_m": 27.84,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS03",
+       "OBS06"
+      ],
+      "start": 144.09,
+      "end": 148.65,
+      "min_h_m": 10.98,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS24",
+       "OBS54"
+      ],
+      "start": 145.11,
+      "end": 145.75,
+      "min_h_m": 29.62,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS38",
+       "OBS48"
+      ],
+      "start": 145.63,
+      "end": 147.55,
+      "min_h_m": 22.33,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS41",
+       "OBS58"
+      ],
+      "start": 146.65,
+      "end": 149.37,
+      "min_h_m": 9.25,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS12",
+       "OBS38"
+      ],
+      "start": 147.43,
+      "end": 149.19,
+      "min_h_m": 23.68,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS08",
+       "OBS19"
+      ],
+      "start": 148.59,
+      "end": 151.01,
+      "min_h_m": 24.72,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS31",
+       "OBS43"
+      ],
+      "start": 148.79,
+      "end": 150.83,
+      "min_h_m": 21.88,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS11",
+       "OBS32"
+      ],
+      "start": 148.97,
+      "end": 151.55,
+      "min_h_m": 22.05,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS12",
+       "OBS39"
+      ],
+      "start": 149.93,
+      "end": 153.13,
+      "min_h_m": 11.07,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS10",
+       "OBS43"
+      ],
+      "start": 150.71,
+      "end": 152.23,
+      "min_h_m": 26.67,
+      "min_v_m": 9.15,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS15",
+       "OBS48"
+      ],
+      "start": 154.05,
+      "end": 156.03,
+      "min_h_m": 24.2,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS27",
+       "OBS35"
+      ],
+      "start": 155.85,
+      "end": 158.97,
+      "min_h_m": 1.38,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS25",
+       "OBS44"
+      ],
+      "start": 156.79,
+      "end": 162.13,
+      "min_h_m": 3.51,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS15"
+      ],
+      "start": 163.13,
+      "end": 166.99,
+      "min_h_m": 24.49,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS22",
+       "OBS58"
+      ],
+      "start": 176.39,
+      "end": 178.49,
+      "min_h_m": 24.36,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS03",
+       "OBS10"
+      ],
+      "start": 181.85,
+      "end": 205.25,
+      "min_h_m": 22.27,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS37",
+       "OBS48"
+      ],
+      "start": 186.47,
+      "end": 191.63,
+      "min_h_m": 0.67,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS15",
+       "OBS39"
+      ],
+      "start": 191.45,
+      "end": 198.29,
+      "min_h_m": 28.99,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS21",
+       "OBS55"
+      ],
+      "start": 193.47,
+      "end": 194.95,
+      "min_h_m": 29.45,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS09",
+       "OBS24"
+      ],
+      "start": 204.43,
+      "end": 206.63,
+      "min_h_m": 29.04,
+      "min_v_m": 9.14,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS00",
+       "OBS08"
+      ],
+      "start": 226.15,
+      "end": 227.57,
+      "min_h_m": 29.71,
+      "min_v_m": 0.0,
+      "intended": false
+     },
+     {
+      "vehicles": [
+       "OBS32",
+       "OBS55"
+      ],
+      "start": 302.11,
+      "end": 311.69,
+      "min_h_m": 24.84,
+      "min_v_m": 0.0,
+      "intended": false
+     }
+    ]
+   },
+   "min_separation": {
+    "horizontal_m": 0.28,
+    "horizontal_pair": [
+     "OBS10",
+     "OBS46"
+    ],
+    "horizontal_t": 119.47,
+    "3d_m": 0.39,
+    "3d_pair": [
+     "OBS23",
+     "OBS42"
+    ],
+    "3d_t": 78.53
+   },
+   "truth_samples": 15585,
+   "setup_crashes": {
+    "midair_vehicles": [],
+    "building_vehicles": []
+   },
+   "missions": {
+    "finished": 58,
+    "total": 60,
+    "unfinished": [
+     "OBS02",
+     "OBS57"
+    ],
+    "last_finish_t": 309.5
+   },
+   "sim": {
+    "t0": 364.97,
+    "measured_s": 311.7,
+    "wall_setup_s": 447.0,
+    "wall_mission_s": 382.8,
+    "realtime_factor": 0.81
+   },
+   "truth_index_mapping_ok": null,
+   "autopilot": "ArduCopter V4.8.0-dev (58f3659f)",
+   "params": {
+    "pz_h_m": 30.0,
+    "pz_v_m": 15.0,
+    "truth_hz": 50.0,
+    "contact_m": 1.0
+   },
+   "errors": []
+  }
+ ],
+ "title": "SkyHub-today baseline (no deconfliction), 2026-12-04",
+ "notes": "## Notes\n\n**What \"SkyHub today\" means here.** Every drone is a real ArduPilot SITL (ArduCopter V4.8.0-dev (58f3659f)) flying an AUTO\nwaypoint mission uploaded over MAVLink, the way SkyHub flies missions, with nothing deconflicting them: no\nstrategic check, no alerts, no resolution. The gateway is not in the loop (the bench talks to the SITLs itself),\nso this is the physical outcome of the missions as planned.\n\n**Against the BlueSky table (A, nothing).** Same seeded geometry, same 30 m / 15 m zone, same unique-pair count.\n- 24 drones: 15 LoS pairs here, 12 in BlueSky; minimum horizontal separation 2.48 m here, 6.2 m there.\n- 60 drones: 89 LoS pairs here, 87 in BlueSky; 0.28 m here, 0.7 m there. In SkySim that density is not only LoS:\n  2 mid-air crashes (4 drones); OBS23/OBS42 was a glancing hit and both flew on, OBS02/OBS57 went down and\n  never finished their missions.\n- 8 drones has no BlueSky row (the table starts at 24).\n- The two do not match exactly, and should not: here a drone starts from a hover on its ring point and\n  accelerates (BlueSky creates it at speed), ArduPilot flies waypoint legs (BlueSky holds a heading), truth is\n  sampled at 50 Hz (BlueSky checks every 0.5 s), altitude holds to about a metre, and two drones that touch\n  crash instead of passing through each other.\n\n**Largest fleet: 60 drones ran stable** (every drone booted, reached its start point, flew; no stall, no\nstraggler abort) at 0.81x real time, with the 16 cores saturated (load average about 38 in a 60-drone mission,\nbeside the host's own services). 60 was the brief's target and nothing above it was tried;\nat 0.8-0.9x real time this host has little headroom left, so 60 is close to its limit for a real-time bench.\n\n**Repeatability.** Runs are not bit-identical: the bench sends MAVLink commands (arm, GO) at wall-clock\ninstants, which land on different simulator ticks from run to run. The outcome per scenario is stable across the\npasses made while building the bench:\n\n| Scenario | Pass | Mid-air (events / drones) | LoS pairs | Min horizontal sep | Missions finished |\n|---|---|---|---|---|---|\n| head-on | **this table** | 1 / 2 | 1 | 0.39 m | 2/2 |\n| head-on | first pass | 1 / 2 | 1 | 0.36 m | 2/2 |\n| crossing-90 | **this table** | 1 / 2 | 1 | 0.37 m | 2/2 |\n| crossing-90 | first pass | 1 / 2 | 1 | 0.39 m | 1/2 |\n| overtaking | **this table** | 1 / 2 | 1 | 0.07 m | 2/2 |\n| overtaking | first pass | 2 / 2 | 1 | 0.10 m | 2/2 |\n| climb-through | **this table** | 0 / 0 | 1 | 0.09 m | 2/2 |\n| climb-through | first pass | 0 / 0 | 1 | 0.10 m | 2/2 |\n| same-pad | **this table** | 1 / 2 | 1 | 0.02 m | 2/2 |\n| same-pad | first pass | 1 / 2 | 1 | 0.02 m | 2/2 |\n| relay-pair | **this table** | 0 / 0 | 1 | 20.0 m | 2/2 |\n| relay-pair | first pass | 0 / 0 | 1 | 20.0 m | 2/2 |\n| dense-8 | **this table** | 0 / 0 | 1 | 10.8 m | 8/8 |\n| dense-8 | dense re-run after an interruption | 0 / 0 | 1 | 11.5 m | 8/8 |\n| dense-8 | dense pass with the 3 m spawn spacing | 0 / 0 | 1 | 12.2 m | 8/8 |\n| dense-24 | **this table** | 0 / 0 | 15 | 2.48 m | 24/24 |\n| dense-24 | dense pass with the 3 m spawn spacing | 0 / 0 | 15 | 3.42 m | 24/24 |\n| dense-max | **this table** | 2 / 4 | 89 | 0.28 m | 58/60 |\n| dense-max | dense pass with the 3 m spawn spacing | 3 / 6 | 89 | 0.36 m | 58/60 |\n\nThe earlier passes ran the same scenarios with the same SITL image and world. Their deviations: the first pass's\novertaking scenario had both routes end on one point, so the slow drone later flew into the hovering fast one\n(a second crash; the route now continues 200 m past). In the 3 m spawn-spacing pass, five of the 60 drones\n(OBS48-OBS52) grazed a roof edge 141-156 m west of the anchor while climbing out; that was setup, not measured.\nThe spawn spacing is now 2 m: every spawn column to 140 m west is clear of buildings.\n\n**World.** OpenStreetMap buildings within 3.5 km of the anchor, cooked by `tools/cooker` (9 in 10 have no height\nin OSM and get the cooker's 8 m default). One outline is left out: the stadium at the anchor (OSM relation\n15441588). `tools/cooker/osm_buildings.py` extrudes multipolygon outer rings only, so the stadium's pitch\nbecame a solid 8 m roof over skysim's spawn point, and every drone spawned inside a building. That is worth\nchecking in any world cooked from OSM around this anchor; this PR does not change the cooker.\n\n**What did not run, and why.**\n- The alert metrics (lead time, false alarms) are not in this baseline: no deconfliction exists yet, so there\n  are no alerts. `--alerts` is covered by the unit tests only; with the gateway's AIRSPACE_BENCH_LOG it runs\n  as `fleet_bench.py --analyse <run dir> --alerts <jsonl>`.\n- While the bench was being built, three attempts did not produce rows: a dense-8 run killed at 7 s by a restart\n  of the host's agent service (not the bench), a dense-24 run refused because another service holds TCP 7080\n  (SITL instance 132; the bench now steps to the next free block of instances), and the 3 m spacing pass above.\n  The table is one clean invocation of all nine scenarios.\n\n**Reproduce.**\n```\ncmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build --target skysim tile_cooker\npython3 tools/harness/fleet_bench.py --cook-world\npython3 tools/harness/fleet_bench.py --sitl-image <registry>/skyhub-sitl:dev-4ffeab5 \\\n    --scenario head-on --scenario crossing-90 --scenario overtaking --scenario climb-through \\\n    --scenario same-pad --scenario relay-pair --scenario dense-8 --scenario dense-24 --scenario dense-max \\\n    --out build/fleet_bench/baseline-final\npython3 tools/harness/fleet_bench.py --report build/fleet_bench/baseline-final/results.json \\\n    --out docs/bench/fleet-baseline-2026-12-04 --title \"SkyHub-today baseline (no deconfliction), 2026-12-04\"\n```\nThe bench invocation took 52 minutes on this host (the 60-drone run about 15 of them), after the build and the world.",
+ "reruns": [
+  {
+   "pass": "first pass",
+   "scenario": "head-on",
+   "drones": 2,
+   "midair_events": 1,
+   "midair_drones": 2,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 0.36,
+   "min_3d_m": 0.36,
+   "finished": "2/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "first pass",
+   "scenario": "crossing-90",
+   "drones": 2,
+   "midair_events": 1,
+   "midair_drones": 2,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 0.39,
+   "min_3d_m": 0.39,
+   "finished": "1/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "first pass",
+   "scenario": "overtaking",
+   "drones": 2,
+   "midair_events": 2,
+   "midair_drones": 2,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 0.1,
+   "min_3d_m": 0.36,
+   "finished": "2/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "first pass",
+   "scenario": "climb-through",
+   "drones": 2,
+   "midair_events": 0,
+   "midair_drones": 0,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 0.1,
+   "min_3d_m": 2.39,
+   "finished": "2/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "first pass",
+   "scenario": "same-pad",
+   "drones": 2,
+   "midair_events": 1,
+   "midair_drones": 2,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 0.02,
+   "min_3d_m": 0.16,
+   "finished": "2/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "first pass",
+   "scenario": "relay-pair",
+   "drones": 2,
+   "midair_events": 0,
+   "midair_drones": 0,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 19.97,
+   "min_3d_m": 19.97,
+   "finished": "2/2",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "dense re-run after an interruption",
+   "scenario": "dense-8",
+   "drones": 8,
+   "midair_events": 0,
+   "midair_drones": 0,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 11.52,
+   "min_3d_m": 14.71,
+   "finished": "8/8",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "dense pass with the 3 m spawn spacing",
+   "scenario": "dense-8",
+   "drones": 8,
+   "midair_events": 0,
+   "midair_drones": 0,
+   "building": 0,
+   "los_pairs": 1,
+   "min_h_m": 12.22,
+   "min_3d_m": 15.26,
+   "finished": "8/8",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "dense pass with the 3 m spawn spacing",
+   "scenario": "dense-24",
+   "drones": 24,
+   "midair_events": 0,
+   "midair_drones": 0,
+   "building": 0,
+   "los_pairs": 15,
+   "min_h_m": 3.42,
+   "min_3d_m": 9.77,
+   "finished": "24/24",
+   "setup_building_contacts": [],
+   "realtime_factor": 1.0
+  },
+  {
+   "pass": "dense pass with the 3 m spawn spacing",
+   "scenario": "dense-max",
+   "drones": 60,
+   "midair_events": 3,
+   "midair_drones": 6,
+   "building": 0,
+   "los_pairs": 89,
+   "min_h_m": 0.36,
+   "min_3d_m": 0.36,
+   "finished": "58/60",
+   "setup_building_contacts": [
+    "OBS48",
+    "OBS49",
+    "OBS50",
+    "OBS51",
+    "OBS52"
+   ],
+   "realtime_factor": 0.89
+  }
+ ]
+}

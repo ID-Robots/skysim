@@ -1,0 +1,8 @@
+{
+  "description": "Two missions end on one pad at the anchor: A arrives at 30 m from the west, B at 50 m from the east, both 8 m/s over 80 m, and both land there.",
+  "timeout_s": 150,
+  "drones": [
+    {"name": "A", "speed_mps": 8, "land": true, "route": [[0, -80, 30], [0, 0, 30]]},
+    {"name": "B", "speed_mps": 8, "land": true, "route": [[0, 80, 50], [0, 0, 50]]}
+  ]
+}

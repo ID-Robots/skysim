@@ -481,6 +481,16 @@ if(Python3_FOUND)
     add_test(NAME stream_check_selftest
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/render_probe/stream_check.py --selftest)
     set_tests_properties(stream_check_selftest PROPERTIES LABELS "unit" TIMEOUT 60)
+    # The fleet bench's metrics (TASK-3080): loss-of-separation pairs, crash attribution, alert
+    # lead time and false alarms, on synthetic tracks. No simulator.
+    add_test(NAME fleet_metrics
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/fleet_metrics_test.py)
+    set_tests_properties(fleet_metrics PROPERTIES LABELS "unit" TIMEOUT 60)
+    # The fleet bench's setup planning (TASK-3080): transit levels above every start point,
+    # close start points descend lowest first. No simulator.
+    add_test(NAME fleet_bench_setup
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/fleet_bench_setup_test.py)
+    set_tests_properties(fleet_bench_setup PROPERTIES LABELS "unit" TIMEOUT 60)
     set_tests_properties(app_smoke app_churn survey_fixture building_heights scan_buildings rtsp_smoke camera_modes_smoke
         PROPERTIES
         LABELS "happy-path"

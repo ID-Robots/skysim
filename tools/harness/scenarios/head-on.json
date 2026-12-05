@@ -1,0 +1,8 @@
+{
+  "description": "Two drones on one line at one altitude (40 m), flying at each other at 10 m/s.",
+  "timeout_s": 90,
+  "drones": [
+    {"name": "A", "speed_mps": 10, "route": [[0, -150, 40], [0, 150, 40]]},
+    {"name": "B", "speed_mps": 10, "route": [[0, 150, 40], [0, -150, 40]]}
+  ]
+}
