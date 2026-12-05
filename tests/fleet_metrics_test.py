@@ -271,6 +271,18 @@ class Alerts(unittest.TestCase):
         self.assertEqual((long["predicted"], long["false_alarms"]), (1, 0))
         self.assertEqual(long["per_event"][0]["lead_s"], 45.0)
 
+    def test_alert_before_go_predicts_an_event_at_go(self):
+        # A-B LoS from 100 s; the run's window starts at 95 s: the 85 s alert still predicts it
+        recs = [{"ts": self.wall(85.0), "type": "alert", "id": "pre", "kind": "drone",
+                 "drone_ids": [11, 12]},
+                {"ts": self.wall(20.0), "type": "alert", "id": "setup", "kind": "drone",
+                 "drone_ids": [13, 14]}]
+        res = fm.score_alerts(recs, self.events[:1], self.tm, self.resolve, 30.0, 95.0, 300.0)
+        self.assertEqual(res["per_event"][0]["lead_s"], 15.0)
+        self.assertEqual((res["predicted"], res["missed"]), (1, 0))
+        self.assertEqual((res["alerts"], res["false_alarms"], res["alerts_outside_window"]),
+                         (0, 0, 2))
+
     def test_pair_events_need_both_drones_named(self):
         recs = [{"ts": self.wall(90.0), "type": "alert", "id": "solo", "kind": "drone",
                  "drone_ids": [11]},

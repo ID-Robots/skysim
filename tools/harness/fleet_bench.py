@@ -214,6 +214,7 @@ class Procs:
         self.procs: list[subprocess.Popen] = []
         self.containers: list[str] = []
         self.logs: list = []
+        self.tmpdirs: list[str] = []  # native SITL working dirs (eeprom.bin)
 
     def _log(self, name: str):
         f = open(os.path.join(self.run_dir, f"{name}.log"), "w")
@@ -265,6 +266,7 @@ class Procs:
         defaults = ",".join([os.path.join(root, "Tools/autotest/default_params/copter.parm"),
                              os.path.join(HERE, "params", "skysim.parm")])
         cwd = tempfile.mkdtemp(prefix=f"{PREFIX}-sitl-{instance}-")  # its eeprom.bin
+        self.tmpdirs.append(cwd)
         return self._popen([name, *sitl_args, "--defaults", defaults], name,
                            executable=os.path.abspath(a.binary), cwd=cwd)
 
@@ -287,6 +289,9 @@ class Procs:
         for f in self.logs:
             f.close()
         self.logs.clear()
+        for d in self.tmpdirs:
+            shutil.rmtree(d, ignore_errors=True)
+        self.tmpdirs.clear()
 
 
 # --- the run ----------------------------------------------------------------------------------
@@ -956,9 +961,10 @@ def cook_world(tiles: str, radius_m: float) -> int:
                        if (e.get("type"), e.get("id")) != ("relation", STADIUM_RELATION)]
     with open(cache, "w") as f:
         json.dump(osm, f)
-    for d in (objs, tiles):
-        if os.path.isdir(d):
-            for p in glob.glob(os.path.join(d, "*")):
+    # Only the cookers' own outputs: --tiles may point at a directory that holds other files.
+    for d, pats in ((objs, ("*.obj", "anchor.json")), (tiles, ("*.jshape", "index.json"))):
+        for pat in pats:
+            for p in glob.glob(os.path.join(d, pat)):
                 os.remove(p)
     subprocess.run(common, check=True, stdout=subprocess.DEVNULL)
     tile_cooker = os.path.join(REPO, "build", "tile_cooker")
@@ -1095,6 +1101,8 @@ def main() -> int:
 
     if not args.sitl_image and not os.path.exists(args.binary):
         ap.error("give --sitl-image or a built --binary (ARDUPILOT_ROOT)")
+    if not args.sitl_image and not os.environ.get("ARDUPILOT_ROOT"):
+        ap.error("native SITL needs ARDUPILOT_ROOT (its copter default params)")
     if not args.sim_image and not os.path.exists(args.sim):
         ap.error(f"{args.sim} not built (cmake --build build --target skysim) and no --sim-image")
     if args.tiles and not os.path.isdir(args.tiles):

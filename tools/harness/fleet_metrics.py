@@ -359,7 +359,7 @@ def score_alerts(records: list[dict], events: list[Event], to_sim: TimeMap,
             first[aid] = {"id": aid, "t": t, "kind": rec.get("kind", "drone"),
                           "level": rec.get("level"),
                           "raw_ids": [str(d) for d in rec.get("drone_ids", [])]}
-    alerts, unmatched_ids, outside = [], set(), 0
+    alerts, early, unmatched_ids, outside = [], [], set(), 0
     for a in sorted(first.values(), key=lambda x: x["t"]):
         names = []
         for d in a["raw_ids"]:
@@ -370,6 +370,8 @@ def score_alerts(records: list[dict], events: list[Event], to_sim: TimeMap,
         a["vehicles"] = sorted(set(names))
         if not t_from <= a["t"] <= t_to:
             outside += 1
+            if t_from - window <= a["t"] < t_from:
+                early.append(a)  # may predict an event at or just after GO, never a false alarm
             continue
         alerts.append(a)
 
@@ -383,7 +385,8 @@ def score_alerts(records: list[dict], events: list[Event], to_sim: TimeMap,
 
     scored_events = []
     for ev in events:
-        cands = [a["t"] for a in alerts if covers(a, ev) and ev.t - window <= a["t"] <= ev.t]
+        cands = [a["t"] for a in early + alerts
+                 if covers(a, ev) and ev.t - window <= a["t"] <= ev.t]
         lead = round(ev.t - min(cands), 2) if cands else None
         scored_events.append({"kind": ev.kind, "vehicles": list(ev.vehicles),
                               "t": round(ev.t - t_from, 2), "lead_s": lead})
