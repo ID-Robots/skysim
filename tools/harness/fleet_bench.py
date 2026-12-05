@@ -380,6 +380,7 @@ class Run:
                                             v["static_contacts"]]
             if counts != last_counts or now - last_line >= 1.0:
                 self.polls.write(json.dumps({"w": round(now, 3), "t": t, "c": counts}) + "\n")
+                self.polls.flush()  # analyse() may read it while this thread is still in a call
                 last_counts, last_line = counts, now
             if now - self.sim_wall > self.args.stall_s and not self.abort.is_set():
                 self.fail(f"sim time stalled at {self.sim_t:.1f} s for {self.args.stall_s:.0f} s")
@@ -713,7 +714,9 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
         run.stop.set()
         for t in threads:
             t.join(timeout=5)
-        poller.join(timeout=5)
+        poller.join(timeout=25)  # one poll is two API calls of up to 10 s each
+        if poller.is_alive():
+            print("  poller still busy after the run: its last sample may be missing", flush=True)
         versions = sorted({s for fv in fleet for s in fv.v.statustexts
                            if s.startswith("ArduCopter V")})
         record = {
