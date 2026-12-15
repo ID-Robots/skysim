@@ -11,6 +11,11 @@
 // Pose lines: name,north_m,east_m,down_m,yaw_deg,pitch_deg,roll_deg (camera axes, NED; '#'
 // starts a comment). For each frame one CSV line goes to stdout:
 //   name,lat,lon,alt_amsl,alt_rel,yaw,pitch,roll,render_ms
+//
+// --light R,G,B scales every rendered pixel by those per-channel gains before the JPEG encode
+// (TASK-3153: dusk, overcast and low-sun looks for the Guardian bench). The sun's direction and
+// the cast shadows stay the renderer's own; without the flag the frame is untouched.
+#include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -39,6 +44,7 @@ struct Options {
     uint32_t seed = 1;
     int threads = 0; // 0 = hardware concurrency
     int repeat = 1;
+    double light[3] = {1.0, 1.0, 1.0}; // per-channel gain after rendering; 1,1,1 = untouched
     skysim::render::StillRequest request;
     skysim::core::GeoOrigin home{42.1403890, 24.7645490, 0.0}; // skysim's default --spawn-home
 };
@@ -47,7 +53,7 @@ struct Options {
     std::fprintf(stderr, "survey_still: %s\n", why);
     std::fprintf(stderr, "usage: survey_still [--tiles DIR] --out DIR [--seed N] [--threads N] [--size WxH]\n"
                          "                    [--hfov DEG] [--range M] [--quality Q] [--home LAT,LON,ALT]\n"
-                         "                    [--repeat N] < poses.csv\n");
+                         "                    [--repeat N] [--light R,G,B] < poses.csv\n");
     std::exit(2);
 }
 
@@ -109,6 +115,17 @@ Options parse(int argc, char **argv) {
                 3) {
                 usage(a);
             }
+        } else if (std::strcmp(a, "--light") == 0) {
+            char extra = 0;
+            double *g = o.light;
+            if (std::sscanf(value(a), "%lf,%lf,%lf%c", &g[0], &g[1], &g[2], &extra) != 3) {
+                usage(a);
+            }
+            for (int c = 0; c < 3; ++c) {
+                if (!std::isfinite(g[c]) || g[c] < 0.0 || g[c] > 4.0) {
+                    usage("--light gains must be in 0..4");
+                }
+            }
         } else {
             usage(a);
         }
@@ -121,6 +138,18 @@ Options parse(int argc, char **argv) {
         usage("--repeat must be at least 1");
     }
     return o;
+}
+
+// Scales each channel by its gain, rounding and clamping to 0..255. Gains of exactly 1 leave the
+// image as rendered, byte for byte.
+void apply_light(skysim::render::Image *image, const double (&gain)[3]) {
+    if (gain[0] == 1.0 && gain[1] == 1.0 && gain[2] == 1.0) {
+        return;
+    }
+    for (size_t i = 0; i < image->rgb.size(); ++i) {
+        const double v = std::round(image->rgb[i] * gain[i % 3]);
+        image->rgb[i] = static_cast<uint8_t>(std::clamp(v, 0.0, 255.0));
+    }
 }
 
 } // namespace
@@ -179,6 +208,7 @@ int main(int argc, char **argv) {
             image = skysim::render::render_still(*scene, position, camera, o.request, workers);
         }
         const auto t1 = std::chrono::steady_clock::now();
+        apply_light(&image, o.light);
         const auto jpeg = skysim::render::encode_jpeg(image, o.request.quality);
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / o.repeat;
 

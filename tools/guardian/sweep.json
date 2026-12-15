@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "task": "TASK-3153",
+  "about": "Parameter sweep for the Guardian bench looks. Each continuous range is Latin-hypercube sampled per scene (seeded, so the same spec gives the same looks); a draw whose must-see objects fall outside the picture, or whose camera sits within clearance_m of a part, is redrawn. A param is either {min, max} or {values: [...]}.",
+  "seed": 3153,
+  "looks": 200,
+  "image": {"width": 1280, "height": 720, "hfov_deg": 81.0, "quality": 90, "range_m": 600.0},
+  "texture_seed": 1,
+  "clearance_m": 2.0,
+  "min_view_fraction": 0.5,
+  "lights": {
+    "noon": [1.0, 1.0, 1.0],
+    "morning": [1.0, 0.93, 0.82],
+    "overcast": [0.78, 0.8, 0.84],
+    "dusk": [0.5, 0.42, 0.38]
+  },
+  "params": {
+    "light": {"values": ["noon", "morning", "overcast", "dusk"]},
+    "altitude_m": {"min": 20.0, "max": 60.0},
+    "pitch_deg": {"min": -40.0, "max": 0.0},
+    "heading_deg": {"min": 0.0, "max": 360.0},
+    "distance_m": {"min": 40.0, "max": 200.0}
+  },
+  "scene_params": {
+    "unmapped_on_path": {
+      "altitude_m": {"min": 15.0, "max": 40.0},
+      "pitch_deg": {"min": -20.0, "max": 0.0},
+      "distance_m": {"min": 50.0, "max": 200.0}
+    },
+    "unmapped_off_path": {
+      "altitude_m": {"min": 20.0, "max": 60.0},
+      "pitch_deg": {"min": -35.0, "max": 0.0},
+      "distance_m": {"min": 70.0, "max": 220.0}
+    },
+    "mapped_only": {
+      "distance_m": {"min": 60.0, "max": 200.0}
+    },
+    "no_map": {
+      "distance_m": {"min": 60.0, "max": 200.0}
+    },
+    "person_under_landing": {
+      "altitude_m": {"min": 4.0, "max": 25.0},
+      "pitch_deg": {"values": [-90.0, -80.0, -70.0, -60.0]},
+      "distance_m": {"min": 0.0, "max": 6.0}
+    },
+    "wall_ahead": {
+      "altitude_m": {"min": 3.0, "max": 10.0},
+      "pitch_deg": {"min": -15.0, "max": 0.0},
+      "distance_m": {"min": 15.0, "max": 80.0}
+    },
+    "sea_clean": {
+      "altitude_m": {"min": 20.0, "max": 100.0},
+      "pitch_deg": {"min": -90.0, "max": 0.0}
+    }
+  }
+}
