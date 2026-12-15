@@ -1,6 +1,7 @@
 #pragma once
 // Fixed-dt physics clock + time policy. See docs/DESIGN.md "Time policy".
 // Invariant: no wall-clock reads in strict mode; pacing (interactive) lives here only.
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 
@@ -63,6 +64,30 @@ class WallPacer {
     Clock::duration period_;
     Clock::time_point next_;
 };
+
+// Interactive's liveness timeouts in ticks of the pace `speedup`: they stay in wall seconds at
+// any speed-up — a vehicle is as gone after 2 s of silence at 5x as at 1x. At 1x computed exactly
+// as they always were (x * 1.0 is x).
+struct LivenessTicks {
+    uint64_t grace;   // frozen for more ticks than this: despawned
+    int freeze_after; // silent for more ticks than this: frozen
+};
+inline LivenessTicks liveness_ticks(double grace_s, double straggler_timeout_s, double dt_s, double speedup) {
+    return {static_cast<uint64_t>(grace_s * speedup / dt_s),
+            std::max(1, static_cast<int>(straggler_timeout_s * speedup / dt_s))};
+}
+
+// When the pace changes, a tick becomes another length of wall time, so silence and frozen time
+// counted in ticks so far are rescaled by `scale` (new speed-up over old) to keep their wall-clock
+// meaning. Frozen time counted can be no more than `now_tick`, the whole run: a despawn may come
+// late, never early.
+inline int rescaled_silent_ticks(int silent_ticks, double scale) {
+    return static_cast<int>(silent_ticks * scale);
+}
+inline uint64_t rescaled_frozen_at_tick(uint64_t frozen_at_tick, uint64_t now_tick, double scale) {
+    const auto elapsed = static_cast<uint64_t>((now_tick - frozen_at_tick) * scale);
+    return now_tick - std::min(elapsed, now_tick);
+}
 
 // TODO(M1/M4): TickGate — one barrier on the next frame of every *connected* vehicle, with
 // the straggler policy injected: strict aborts on timeout, interactive adds deadline pacing

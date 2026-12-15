@@ -1338,22 +1338,20 @@ int run_interactive(App &app, FILE *truth_log, FILE *record_log) {
             const double scale = app.world_speedup / paced_at;
             const uint64_t now_tick = app.world->tick_index();
             for (auto &v : app.fleet) {
-                v->silent_ticks = static_cast<int>(v->silent_ticks * scale);
+                v->silent_ticks = skysim::core::rescaled_silent_ticks(v->silent_ticks, scale);
                 if (v->frozen) {
-                    const auto elapsed = static_cast<uint64_t>((now_tick - v->frozen_at_tick) * scale);
-                    v->frozen_at_tick = now_tick - std::min(elapsed, now_tick);
+                    v->frozen_at_tick =
+                        skysim::core::rescaled_frozen_at_tick(v->frozen_at_tick, now_tick, scale);
                 }
             }
             paced_at = app.world_speedup;
         }
-        // The liveness timeouts stay in wall seconds at any speed-up: a vehicle is as gone after 2 s
-        // of silence at 5x as at 1x. Counted in ticks, so in ticks of the current pace (and at 1x
-        // computed exactly as they always were: x * 1.0 is x).
-        const uint64_t grace_ticks =
-            static_cast<uint64_t>(app.opt.grace_s * app.world_speedup / app.opt.dt_s);
+        // The liveness timeouts, in wall seconds at any speed-up (core/clock.h).
+        const auto liveness = skysim::core::liveness_ticks(app.opt.grace_s, app.opt.straggler_timeout_s,
+                                                           app.opt.dt_s, app.world_speedup);
+        const uint64_t grace_ticks = liveness.grace;
         // Ticks of silence before a vehicle is written off as gone.
-        const int freeze_after =
-            std::max(1, static_cast<int>(app.opt.straggler_timeout_s * app.world_speedup / app.opt.dt_s));
+        const int freeze_after = liveness.freeze_after;
         // How much of a tick a late frame may use before it counts as late. Kept
         // under the period so a persistently slow vehicle still shows up as one
         // rather than silently stretching every tick.
