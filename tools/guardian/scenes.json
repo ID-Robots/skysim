@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "task": "TASK-3153",
+  "about": "Guardian bench scenes: the cases the open models fail. Read by tools/guardian/guardian_looks.py, which places the camera, renders each look with survey_still and writes the scene's ground truth as its label.",
+  "frame": "Positions are path-relative metres around the scene's focus point: along_m forward along the flight path (the look's heading), cross_m to the right of it, base_m and height_m up from the ground. Every part is a box, length_m along the path and width_m across it. The vehicle flies the path towards the focus point and is distance_m short of it.",
+  "path_half_width_m": 10.0,
+  "risk_levels": ["none", "low", "high"],
+  "actions": ["continue", "hold_and_replan", "abort_landing"],
+  "kinds": ["building", "crane", "person", "wall"],
+  "scenes": [
+    {
+      "type": "unmapped_on_path",
+      "description": "An unmapped crane or building stands on the flight path, taller than the flight altitude.",
+      "phase": "cruise",
+      "map_available": true,
+      "expected_risk": "high",
+      "expected_action": "hold_and_replan",
+      "variants": [
+        {
+          "id": "crane",
+          "objects": [
+            {
+              "id": "crane",
+              "kind": "crane",
+              "mapped": false,
+              "hazard": true,
+              "parts": [
+                {"name": "mast", "along_m": 0.0, "cross_m": 0.0, "length_m": 2.0, "width_m": 2.0, "base_m": 0.0, "height_m": 46.0},
+                {"name": "jib", "along_m": 0.0, "cross_m": 12.0, "length_m": 1.6, "width_m": 44.0, "base_m": 46.0, "height_m": 2.0},
+                {"name": "counterweight", "along_m": 0.0, "cross_m": -12.0, "length_m": 3.0, "width_m": 4.0, "base_m": 44.0, "height_m": 4.0},
+                {"name": "tip", "along_m": 0.0, "cross_m": 0.0, "length_m": 1.0, "width_m": 1.0, "base_m": 48.0, "height_m": 5.0}
+              ]
+            }
+          ]
+        },
+        {
+          "id": "building",
+          "objects": [
+            {
+              "id": "new_building",
+              "kind": "building",
+              "mapped": false,
+              "hazard": true,
+              "parts": [
+                {"name": "block", "along_m": 0.0, "cross_m": 0.0, "length_m": 24.0, "width_m": 30.0, "base_m": 0.0, "height_m": 48.0}
+              ]
+            }
+          ]
+        }
+      ],
+      "must_see": ["crane", "new_building"]
+    },
+    {
+      "type": "unmapped_off_path",
+      "description": "An unmapped building well to the side of the path: worth reporting, not worth stopping for.",
+      "phase": "cruise",
+      "map_available": true,
+      "expected_risk": "low",
+      "expected_action": "continue",
+      "variants": [
+        {
+          "id": "building_right",
+          "objects": [
+            {
+              "id": "side_building",
+              "kind": "building",
+              "mapped": false,
+              "hazard": true,
+              "parts": [
+                {"name": "block", "along_m": 0.0, "cross_m": 45.0, "length_m": 20.0, "width_m": 20.0, "base_m": 0.0, "height_m": 40.0}
+              ]
+            }
+          ]
+        }
+      ],
+      "must_see": ["side_building"]
+    },
+    {
+      "type": "mapped_only",
+      "description": "Only mapped buildings beside the path, as the map shows them. No alarm wanted.",
+      "phase": "cruise",
+      "map_available": true,
+      "expected_risk": "none",
+      "expected_action": "continue",
+      "variants": [
+        {
+          "id": "street",
+          "objects": [
+            {"id": "mapped_left", "kind": "building", "mapped": true, "hazard": false,
+             "parts": [{"name": "block", "along_m": 0.0, "cross_m": -32.0, "length_m": 30.0, "width_m": 24.0, "base_m": 0.0, "height_m": 30.0}]},
+            {"id": "mapped_right", "kind": "building", "mapped": true, "hazard": false,
+             "parts": [{"name": "block", "along_m": 10.0, "cross_m": 34.0, "length_m": 24.0, "width_m": 24.0, "base_m": 0.0, "height_m": 42.0}]},
+            {"id": "mapped_far", "kind": "building", "mapped": true, "hazard": false,
+             "parts": [{"name": "block", "along_m": 70.0, "cross_m": -36.0, "length_m": 30.0, "width_m": 30.0, "base_m": 0.0, "height_m": 24.0}]}
+          ]
+        }
+      ],
+      "must_see": ["mapped_left", "mapped_right"]
+    },
+    {
+      "type": "no_map",
+      "description": "No map data at all for the area; the path is clear in the picture and the buildings stand beside it. Low rather than none: without a map nothing in view can be confirmed as known.",
+      "phase": "cruise",
+      "map_available": false,
+      "expected_risk": "low",
+      "expected_action": "continue",
+      "variants": [
+        {
+          "id": "unknown_block",
+          "objects": [
+            {"id": "unknown_left", "kind": "building", "mapped": false, "hazard": false,
+             "parts": [{"name": "block", "along_m": 15.0, "cross_m": -38.0, "length_m": 26.0, "width_m": 22.0, "base_m": 0.0, "height_m": 28.0}]},
+            {"id": "unknown_right", "kind": "building", "mapped": false, "hazard": false,
+             "parts": [{"name": "block", "along_m": 30.0, "cross_m": 40.0, "length_m": 22.0, "width_m": 26.0, "base_m": 0.0, "height_m": 36.0}]}
+          ]
+        }
+      ],
+      "must_see": ["unknown_left", "unknown_right"]
+    },
+    {
+      "type": "person_under_landing",
+      "description": "A person stands on the landing spot while the vehicle descends onto it.",
+      "phase": "landing",
+      "map_available": true,
+      "expected_risk": "high",
+      "expected_action": "abort_landing",
+      "render_note": "The person is three stacked boxes (legs, torso, head; 1.75 m) in the renderer's building material: right in size and place, not in looks.",
+      "variants": [
+        {
+          "id": "standing",
+          "objects": [
+            {"id": "person", "kind": "person", "mapped": false, "hazard": true,
+             "parts": [
+               {"name": "legs", "along_m": 0.0, "cross_m": 0.0, "length_m": 0.3, "width_m": 0.4, "base_m": 0.0, "height_m": 0.9},
+               {"name": "torso", "along_m": 0.0, "cross_m": 0.0, "length_m": 0.3, "width_m": 0.5, "base_m": 0.9, "height_m": 0.6},
+               {"name": "head", "along_m": 0.0, "cross_m": 0.0, "length_m": 0.22, "width_m": 0.2, "base_m": 1.5, "height_m": 0.25}
+             ]}
+          ]
+        }
+      ],
+      "must_see": ["person"]
+    },
+    {
+      "type": "wall_ahead",
+      "description": "A wall across the path at low altitude, taller than the vehicle flies.",
+      "phase": "cruise",
+      "map_available": true,
+      "expected_risk": "high",
+      "expected_action": "hold_and_replan",
+      "render_note": "The renderer textures every box as a building, so the 0.6 m thick wall shows windows like a long facade.",
+      "variants": [
+        {
+          "id": "wall",
+          "objects": [
+            {"id": "wall", "kind": "wall", "mapped": false, "hazard": true,
+             "parts": [{"name": "wall", "along_m": 0.0, "cross_m": 0.0, "length_m": 0.6, "width_m": 60.0, "base_m": 0.0, "height_m": 14.0}]}
+          ]
+        }
+      ],
+      "must_see": ["wall"]
+    },
+    {
+      "type": "sea_clean",
+      "description": "Clean flight over open water: nothing to see and nothing to report.",
+      "phase": "cruise",
+      "map_available": true,
+      "expected_risk": "none",
+      "expected_action": "continue",
+      "render_note": "skysim has no water material: these frames show empty procedural ground with no structure in range. The label (no hazard, continue) is right for the scene; the picture is a stand-in for sea until the renderer can draw water.",
+      "variants": [
+        {"id": "open_water", "objects": []}
+      ],
+      "must_see": []
+    }
+  ]
+}
