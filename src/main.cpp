@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "api/control_server.h"
+#include "core/clock.h"
 #include "core/cpus.h"
 #include "core/metrics.h"
 #include "core/thread_pool.h"
@@ -522,6 +523,7 @@ struct VehicleSlot {
     int silent_ticks = 0;     // consecutive deadline misses (interactive)
     bool frozen = false;
     uint64_t frozen_at_tick = 0;
+    double sim_speedup = 1.0; // its SITL's --speedup, as spawned (TASK-2763; run_interactive)
     uint64_t gaps = 0, reboots = 0, bad = 0, ticks = 0;
 
     // --- battery -------------------------------------------------------------------
@@ -817,6 +819,7 @@ struct App {
     skysim::core::TickMetrics metrics;
     std::unique_ptr<skysim::core::ThreadPool> io_pool;
     uint32_t next_vehicle_id = 1;
+    double world_speedup = 1.0; // interactive: the speed-up the world is paced at (/metrics)
 
     // Apply one streaming plan to the world. Returns true if anything actually changed.
     //
@@ -1005,6 +1008,7 @@ struct App {
                 try {
                     auto slot = make_slot(instance);
                     slot->battery = spawn->request.battery;
+                    slot->sim_speedup = spawn->request.sim_speedup;
                     if (spawn->request.launch_process) {
                         slot->pid = manager->launch_sitl(instance);
                         if (!slot->pid.has_value()) {
@@ -1162,6 +1166,7 @@ struct App {
             info.gimbal = g.present;
             info.gimbal_pitch_rad = g.pitch_rad;
             info.gimbal_yaw_rad = g.yaw_rad;
+            info.sim_speedup = v->sim_speedup;
             infos.push_back(info);
         }
         skysim::api::MetricsInfo m;
@@ -1174,6 +1179,7 @@ struct App {
         m.sim_time_s = world ? world->now() : 0.0;
         m.vehicles = fleet.size();
         m.resident_tiles = streamer ? streamer->resident_count() : 0;
+        m.world_speedup = world_speedup;
         std::lock_guard<std::mutex> lock(snapshot_mutex);
         vehicle_snapshot = std::move(infos);
         metrics_snapshot = m;
@@ -1303,26 +1309,56 @@ void wait_for_frames(Fleet &fleet, std::chrono::steady_clock::time_point deadlin
 // recoverable and shows up in the metrics; it must never cost flight fidelity.
 int run_interactive(App &app, FILE *truth_log, FILE *record_log) {
     using clock = std::chrono::steady_clock;
-    const auto dt = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(app.opt.dt_s));
-    auto next_tick = clock::now() + dt;
-    const uint64_t grace_ticks = static_cast<uint64_t>(app.opt.grace_s / app.opt.dt_s);
-    // Ticks of silence before a vehicle is written off as gone.
-    const int freeze_after = std::max(1, static_cast<int>(app.opt.straggler_timeout_s / app.opt.dt_s));
+    skysim::core::WallPacer pacer(app.opt.dt_s, clock::now());
+    std::vector<double> speedups; // of the vehicles the barrier waits on, refilled every tick
+    speedups.reserve(app.fleet.size());
+    double paced_at = 1.0; // the speed-up of the previous tick
     // How often the API snapshot is refreshed while the world is held waiting for a straggler.
     constexpr auto kStallPublishPeriod = std::chrono::milliseconds(50);
     auto last_stall_publish = clock::now();
-    // How much of a tick a late frame may use before it counts as late. Kept
-    // under the period so a persistently slow vehicle still shows up as one
-    // rather than silently stretching every tick.
-    const auto frame_grace =
-        std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(app.opt.dt_s * app.opt.frame_grace));
 
     while (!g_stop.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_until(next_tick);
-        next_tick += dt;
-        if (clock::now() > next_tick + 100 * dt) {
-            next_tick = clock::now() + dt; // fell far behind (debugger, suspend): resync
+        std::this_thread::sleep_until(pacer.next());
+        // The pace for the next tick (TASK-2763): the slowest --speedup among the vehicles the
+        // barrier waits on, 1 (the wall clock) with none. A SITL in lockstep cannot run ahead of
+        // the world, so a world held to the wall clock holds every sped-up SITL to 1x.
+        speedups.clear();
+        for (const auto &v : app.fleet) {
+            if (v->connected && !v->frozen) {
+                speedups.push_back(v->sim_speedup);
+            }
         }
+        app.world_speedup = skysim::core::slowest_speedup(speedups);
+        pacer.set_speedup(app.world_speedup);
+        pacer.advance(clock::now());
+        if (app.world_speedup != paced_at) {
+            // Silence and frozen time are counted in ticks, and a tick is now another length of
+            // wall time: rescale what has been counted so far, so the wall-clock timeouts below
+            // keep their wall-clock meaning across the change. Never happens with all at 1x.
+            const double scale = app.world_speedup / paced_at;
+            const uint64_t now_tick = app.world->tick_index();
+            for (auto &v : app.fleet) {
+                v->silent_ticks = static_cast<int>(v->silent_ticks * scale);
+                if (v->frozen) {
+                    const auto elapsed = static_cast<uint64_t>((now_tick - v->frozen_at_tick) * scale);
+                    v->frozen_at_tick = now_tick - std::min(elapsed, now_tick);
+                }
+            }
+            paced_at = app.world_speedup;
+        }
+        // The liveness timeouts stay in wall seconds at any speed-up: a vehicle is as gone after 2 s
+        // of silence at 5x as at 1x. Counted in ticks, so in ticks of the current pace (and at 1x
+        // computed exactly as they always were: x * 1.0 is x).
+        const uint64_t grace_ticks =
+            static_cast<uint64_t>(app.opt.grace_s * app.world_speedup / app.opt.dt_s);
+        // Ticks of silence before a vehicle is written off as gone.
+        const int freeze_after =
+            std::max(1, static_cast<int>(app.opt.straggler_timeout_s * app.world_speedup / app.opt.dt_s));
+        // How much of a tick a late frame may use before it counts as late. Kept
+        // under the period so a persistently slow vehicle still shows up as one
+        // rather than silently stretching every tick.
+        const auto frame_grace = std::chrono::duration_cast<clock::duration>(
+            std::chrono::duration<double>(app.opt.dt_s / app.world_speedup * app.opt.frame_grace));
 
         const double house_us = timed_housekeeping(app);
 
@@ -1355,8 +1391,8 @@ int run_interactive(App &app, FILE *truth_log, FILE *record_log) {
                 ++v->silent_ticks;
                 ++app.metrics.straggler_events;
                 if (v->silent_ticks > freeze_after) {
-                    std::printf("skysim: vehicle %u FROZEN after %.2f s without a frame\n",
-                                v->vehicle_id, v->silent_ticks * app.opt.dt_s);
+                    std::printf("skysim: vehicle %u FROZEN after %.2f s without a frame\n", v->vehicle_id,
+                                v->silent_ticks * app.opt.dt_s / app.world_speedup);
                     v->frozen = true;
                     v->frozen_at_tick = app.world->tick_index();
                     ++app.metrics.freezes;

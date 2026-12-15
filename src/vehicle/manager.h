@@ -40,6 +40,11 @@ struct SpawnRequest {
     int instance = -1;            // >=0: caller-chosen instance (SkyHub gateway numbering);
                                   // -1: lowest free (skysim allocates)
     BatteryPack battery{};        // omitted in the request => the defaults above
+    // The --speedup its SITL runs at (TASK-2763): interactive paces the world at the slowest
+    // connected vehicle's (core/clock.h). 1 = the wall clock, as before.
+    static constexpr double kMinSimSpeedup = 1.0;
+    static constexpr double kMaxSimSpeedup = 100.0;
+    double sim_speedup = 1.0;
 };
 
 struct SpawnResult {

@@ -339,7 +339,13 @@ it or start numbering from 2 (skysim [S1] honors the gateway's numbers either wa
 - **Instance authority**: [S1] makes the gateway's numbering win — keeps DB/port logic
   untouched. Agreed?
 - **Speedup semantics**: with lockstep, `--speedup` is governed by skysim's pacing
-  (interactive = wall clock). Fine for operator use; strict mode stays for CI.
+  (interactive = wall clock). Fine for operator use; strict mode stays for CI. Since TASK-2763
+  the gateway can tell skysim a vehicle's speed: `POST /vehicles {"instance":N,"sim_speedup":S}`
+  with the same S as the SITL's `--speedup`, and interactive paces the world at S, the slowest
+  connected vehicle's when they differ (docs/DESIGN.md, "Speed-up"). A still's
+  `X-Skysim-Time-Usec` and pose headers stay those of the tick it was drawn from; what grows S
+  times in metres is the serving delay between the trigger and the draw, so geotag from the
+  still's pose headers rather than from the trigger's position.
 - **Crash-vs-landing disambiguation**: `static_contacts` increments on every touchdown;
   the crash rule should be "contact while mission active + not in LAND/RTL descent" or
   simply rely on `midair_collisions` + ArduPilot failsafe for v1.

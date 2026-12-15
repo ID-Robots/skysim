@@ -243,13 +243,13 @@ std::string vehicle_json(const VehicleInfo &v) {
                   "{\"id\":%u,\"instance\":%d,\"json_port\":%d,\"mavlink_tcp\":%d,"
                   "\"connected\":%s,\"frozen\":%s,\"silent_ticks\":%llu,"
                   "\"midair_collisions\":%llu,\"static_contacts\":%llu,"
-                  "\"building_contacts\":%llu,\"pos_ned\":[%.3f,%.3f,%.3f]}",
+                  "\"building_contacts\":%llu,\"pos_ned\":[%.3f,%.3f,%.3f],\"sim_speedup\":%g}",
                   v.id, v.instance, v.json_port, v.mavlink_tcp_port, v.connected ? "true" : "false",
                   v.frozen ? "true" : "false", static_cast<unsigned long long>(v.silent_ticks),
                   static_cast<unsigned long long>(v.midair_collisions),
                   static_cast<unsigned long long>(v.static_contacts),
                   static_cast<unsigned long long>(v.building_contacts), v.pos_ned[0], v.pos_ned[1],
-                  v.pos_ned[2]);
+                  v.pos_ned[2], v.sim_speedup);
     return buf;
 }
 
@@ -1068,6 +1068,20 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
             cmd.request.instance = parse_instance(req.body);
             cmd.request.battery = parse_battery(req.body);
         }
+        // The --speedup its SITL was started with (TASK-2763), read off the top level of a JSON body
+        // only. Absent or null: 1, the wall clock. Out of bounds spawns nothing.
+        if (const radio::json::Value *speedup =
+                doc && doc->is_object() ? field(*doc, "sim_speedup") : nullptr) {
+            if (!speedup->is_number() || !(speedup->number >= vehicle::SpawnRequest::kMinSimSpeedup &&
+                                           speedup->number <= vehicle::SpawnRequest::kMaxSimSpeedup)) {
+                reply_error(res, 400, "sim_speedup must be a number between 1 and 100");
+                return;
+            }
+            cmd.request.sim_speedup = speedup->number;
+        } else if (!doc && req.body.find("sim_speedup") != std::string::npos) {
+            reply_error(res, 400, "invalid JSON: " + parse_error);
+            return;
+        }
         // The vehicle's own camera (TASK-2661), checked here so a bad one spawns nothing. A body
         // that is not JSON spawns, unless it says "camera", which then cannot be read. With the
         // camera off (no camera_check) it is ignored, as the spawn would ignore it.
@@ -1713,14 +1727,14 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
                 static_cast<unsigned long long>(v.keyframes), static_cast<unsigned long long>(v.bytes_sent));
         }
         char buf[1536];
-        std::snprintf(buf, sizeof(buf),
-                      "{\"tick\":%llu,\"sim_time_s\":%.3f,\"tick_p50_us\":%.1f,"
-                      "\"tick_p99_us\":%.1f,\"straggler_events\":%llu,\"freezes\":%llu,"
-                      "\"vehicles\":%zu,\"resident_tiles\":%zu,\"camera\":%s,\"video\":%s}",
-                      static_cast<unsigned long long>(m.tick), m.sim_time_s, m.tick_p50_us, m.tick_p99_us,
-                      static_cast<unsigned long long>(m.straggler_events),
-                      static_cast<unsigned long long>(m.freezes), m.vehicles, m.resident_tiles, camera,
-                      video);
+        std::snprintf(
+            buf, sizeof(buf),
+            "{\"tick\":%llu,\"sim_time_s\":%.3f,\"tick_p50_us\":%.1f,"
+            "\"tick_p99_us\":%.1f,\"straggler_events\":%llu,\"freezes\":%llu,"
+            "\"vehicles\":%zu,\"resident_tiles\":%zu,\"world_speedup\":%g,\"camera\":%s,\"video\":%s}",
+            static_cast<unsigned long long>(m.tick), m.sim_time_s, m.tick_p50_us, m.tick_p99_us,
+            static_cast<unsigned long long>(m.straggler_events), static_cast<unsigned long long>(m.freezes),
+            m.vehicles, m.resident_tiles, m.world_speedup, camera, video);
         res.set_content(buf, "application/json");
     });
 
