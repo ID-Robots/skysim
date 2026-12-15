@@ -467,6 +467,82 @@ A 1600x1200 nadir frame of the demo city renders in about 0.55 s on one core, 0.
 two threads a still gets by default, and 0.15–0.2 s on four (Ryzen 7 5700X), plus ~40 ms of
 JPEG encode.
 
+## Guardian bench looks
+
+The Guardian (TASK-3151) is judged on frames of the cases the open models get wrong. skysim
+renders them with ground-truth labels attached (TASK-3153), in three files in `tools/guardian/`:
+
+- `scenes.json`: the scene catalog. Seven scene types: `unmapped_on_path` (crane or building
+  variant), `unmapped_off_path`, `mapped_only` (no alarm wanted), `no_map`,
+  `person_under_landing`, `wall_ahead`, `sea_clean`. Each lists its objects as boxes placed
+  relative to the flight path, whether each object is mapped and whether it is a hazard, and the
+  ground truth: `expected_risk` (`none`, `low`, `high`) and `expected_action` (`continue`,
+  `hold_and_replan`, `abort_landing`). Validation checks that the truth follows from the
+  geometry. A `high` scene needs a hazard on the path (in cruise, one taller than the sweep ever
+  flies there) and stops the flight; a `low` one has only off-path hazards or no map data; a `none`
+  one has no hazards; nothing is mapped in a scene without map data.
+- `sweep.json`: the parameter sweep. Light (`noon`, `morning`, `overcast`, `dusk`), altitude,
+  camera pitch, heading and distance to the scene's focus point, with ranges per scene type.
+  Each scene's looks are Latin-hypercube sampled from a fixed seed, so the same files always give
+  the same looks. A draw is redrawn when its must-see objects are less than half in the picture,
+  or when the camera would sit inside a part or within 2 m of one.
+- `guardian_looks.py`: the generator. For each look it writes the scene as OBJ boxes turned to
+  the heading, cooks them with `tile_cooker` and places the camera on the path. It renders the
+  frame with `survey_still`, the renderer behind `still.jpg` and the pilot camera, at 1280x720 with
+  dev's camera field of view (`SKYSIM_CAMERA_FOV=81`). Then it writes `<look_id>.jpg`, `<look_id>.json` and
+  all rows in `labels.jsonl`.
+
+Each record starts with the lake label table's fields, `look_id`, `scene_type`, `params`,
+`hazards`, `mapped`, `expected_risk`, `expected_action` and `label_source: "sim_truth"`, then
+`origin: "bench"` and `model_tag` (`--model-tag`, or null). Each hazard has its kind, whether it
+is mapped and on the path, its distance, its height, and its pixel box in the frame (clipped to
+the frame). `mapped` is true when nothing in the scene is missing from the map (also for the empty
+sea scene), false when something is, and null when the scene has no map data. `context` holds what the Guardian would be given: the
+camera pose and geotag, the map features (mapped footprints and heights), and the path (from
+the camera to 60 m past the focus point in cruise, to the landing spot when landing). It also
+holds where the record came from (light gain, catalog and sweep SHA-256, render time).
+
+```bash
+cmake --build build --target survey_still tile_cooker
+tools/guardian/guardian_looks.py --validate                  # catalog + sweep only
+tools/guardian/guardian_looks.py --dry-run                   # 1 look per scene into /dev/shm (validates only if not built)
+tools/guardian/guardian_looks.py --out build/guardian_looks  # the 200 looks (35 s with 2 render threads on a ClawBox)
+tools/guardian/guardian_looks.py --plan --scene wall_ahead   # the planned records, no rendering
+```
+
+What the frames do not show yet. Light is a colour gain applied after rendering
+(`survey_still --light R,G,B`); the sun stays in the south-west and the shadows do not move.
+skysim has no water, so `sea_clean` frames show empty ground with no structure in range. The
+label is right for the case, but the picture is a stand-in. Every box is textured as a building,
+so the wall shows windows and the person is three stacked boxes (1.75 m). The in-view test
+ignores occlusion; in these scenes nothing stands between the camera and a must-see object.
+
+### Running the 200-look pilot on dev
+
+The generator only renders and labels; it calls no model. The pilot runs on dev and is budgeted
+separately (TASK-3151):
+
+1. On the dev skysim task, or any machine with a build of this commit, run
+   `tools/guardian/guardian_looks.py --out <dir>`. That gives 200 frames and `labels.jsonl`:
+   28 or 29 looks per scene type, all four lights in every scene. `--out` must be a new or empty
+   directory. Rendering costs no model calls, and the same commit gives the same looks and
+   labels everywhere; only `context.geotag.render_ms` changes from run to run.
+2. Send each frame, with its record's `context.map_features` and path, to each model. Store one
+   row per look per model with `origin=bench`, that model's `model_tag` and the record's label
+   fields. One look sent to both models is two rows with the same `look_id`.
+3. Score each answer against `expected_risk` and `expected_action`, per `scene_type`.
+
+**Cost per look (estimate).** This repo has no Guardian bench measurements, so these figures are
+token arithmetic, not measured. They assume a prompt of about 800 text tokens (instructions plus
+map features) and an answer of about 250 tokens.
+
+| Model | Input tokens | Output tokens | Assumed price | Per look | 200 looks |
+|---|---|---|---|---|---|
+| Claude Sonnet | ~1,230 for a 1280x720 image (w×h/750) + ~800 = ~2,000 | ~250 | $3 / M in, $15 / M out (list price; check current pricing) | ~$0.010 | **~$2** (~$3 with retries) |
+| Gemma 3 (27B) | 256 per image (fixed) + ~800 = ~1,050 | ~250 | self-hosted: GPU time only; hosted API: ~$0.10–0.20 / M | ~2–5 s GPU, or <$0.001 | ~10–20 min of one GPU, or <$0.10 |
+
+Replace these with the Guardian bench's measured per-call tokens and latency once they exist.
+
 ## Useful flags
 
 | Flag | What it does |
@@ -594,6 +670,7 @@ tools/harness/  conformance / determinism / straggler / churn / collision / corr
 tools/render_probe/  render one frame from a given camera pose, to a JPEG; --dock and --cache,
                 aruco_check.py (cv2.aruco on probe pictures), stream_check.py (cv2.aruco through RTSP)
 tools/survey/   survey_still (stills from poses, no simulator) + survey_fixture.py (ODM fixture)
+tools/guardian/ Guardian bench scene catalog, parameter sweep and labelled-look generator
 tools/getting_started.sh  build + cook + render the demo city (see "Getting started")
 tests/          unit tests + app_smoke.py driving the real binary
 ```
