@@ -57,6 +57,8 @@ int main() {
     std::atomic<uint32_t> last_battery_id{0};
     std::atomic<size_t> last_waypoint_count{0};
     std::atomic<double> last_clearance{-1.0};
+    std::atomic<double> last_sim_speedup{0.0};
+    std::atomic<size_t> spawns{0};
 
     // Fake tick thread: drain + answer. Spawn -> fixed result; despawn and battery reset
     // -> ok iff id == 1.
@@ -72,6 +74,8 @@ int main() {
                     last_full_v = s->request.battery.full_v;
                     last_empty_v = s->request.battery.empty_v;
                     last_hover_a = s->request.battery.hover_a;
+                    last_sim_speedup = s->request.sim_speedup;
+                    ++spawns;
                     s->done.set_value(skysim::vehicle::SpawnResult{1, 30, 9302, 6060});
                 } else if (auto *d = std::get_if<DespawnCommand>(&cmd)) {
                     d->done.set_value(d->id == 1);
@@ -109,6 +113,7 @@ int main() {
         v.frozen = true;
         v.silent_ticks = 4;
         v.pos_ned[0] = 1.5;
+        v.sim_speedup = 5.0;
         return std::vector<VehicleInfo>{v};
     };
     snaps.metrics = [] {
@@ -118,6 +123,7 @@ int main() {
         m.tick_p99_us = 321.5;
         m.vehicles = 1;
         m.freezes = 1;
+        m.world_speedup = 2.0;
         return m;
     };
 
@@ -187,6 +193,26 @@ int main() {
             client.Post("/vehicles", R"({"instance": 9, "launch_process": true,})", "application/json");
         CHECK(spawn8 && spawn8->status == 200);
         CHECK(last_instance.load() == 9 && saw_launch_process.load());
+        CHECK(last_sim_speedup.load() == 1.0); // no sim_speedup: the wall clock
+
+        // TASK-2763: the --speedup the vehicle's SITL runs at, from the top level of the body.
+        auto speed5 = client.Post("/vehicles", R"({"instance":3,"sim_speedup":5})", "application/json");
+        CHECK(speed5 && speed5->status == 200 && last_sim_speedup.load() == 5.0);
+        auto speed_null =
+            client.Post("/vehicles", R"({"instance":3,"sim_speedup":null})", "application/json");
+        CHECK(speed_null && speed_null->status == 200 && last_sim_speedup.load() == 1.0);
+        auto speed_nested = client.Post(
+            "/vehicles", R"({"camera":{"normal":{"sim_speedup":10}},"instance":3})", "application/json");
+        CHECK(speed_nested && speed_nested->status == 200 && last_sim_speedup.load() == 1.0);
+        // Out of bounds, not a number, or not readable spawns nothing.
+        const size_t spawned = spawns.load();
+        for (const char *bad : {R"({"sim_speedup":0.5})", R"({"sim_speedup":0})", R"({"sim_speedup":-5})",
+                                R"({"sim_speedup":101})", R"({"sim_speedup":"5"})", R"({"sim_speedup":true})",
+                                R"({"sim_speedup":1e400})", R"({"sim_speedup": 5,})"}) {
+            auto r = client.Post("/vehicles", bad, "application/json");
+            CHECK(r && r->status == 400);
+        }
+        CHECK(spawns.load() == spawned);
 
         // Mission checks validate input before reaching the tick thread.
         auto mission_bad =
@@ -278,11 +304,13 @@ int main() {
         CHECK(list && list->status == 200);
         CHECK(list && list->body.find("\"frozen\":true") != std::string::npos);
         CHECK(list && list->body.find("\"silent_ticks\":4") != std::string::npos);
+        CHECK(list && list->body.find("\"sim_speedup\":5") != std::string::npos);
 
         auto metrics = client.Get("/metrics");
         CHECK(metrics && metrics->status == 200);
         CHECK(metrics && metrics->body.find("\"tick\":1234") != std::string::npos);
         CHECK(metrics && metrics->body.find("\"freezes\":1") != std::string::npos);
+        CHECK(metrics && metrics->body.find("\"world_speedup\":2,") != std::string::npos);
     } // ~ControlServer stops + joins the HTTP thread
 
     // --- Camera endpoints, camera off. ---

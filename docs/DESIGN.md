@@ -51,6 +51,21 @@ World advances at fixed `dt` (default 1/400 s; per-deployment). Modes:
   step it did not contribute to re-rates its control loop and hands it motion it never
   commanded — it crashed every takeoff. Lateness may cost wall-clock pace, never fidelity.
 
+  **Speed-up (TASK-2763).** A SITL started with `--speedup S` runs in lockstep with us, so it
+  can never run ahead of the world: paced to the wall clock, every vehicle flies at 1x whatever
+  its `--speedup` says. A vehicle spawned with `POST /vehicles {"sim_speedup": S}` (1..100,
+  default 1) asks for S seconds of sim time per wall second, and interactive paces each tick at
+  `dt / S` of wall time (`core::WallPacer`). One world, one clock, so one S for all of it: the
+  **slowest** `sim_speedup` among the vehicles the barrier waits on (connected, not frozen);
+  none, 1. A faster vehicle in a mixed world is held to the slower one's pace — it is never
+  flown faster than it asked for, which is what would put a 1x survey at 5x. The liveness
+  timeouts (`--straggler-timeout`, the despawn grace) stay in wall time at any S, also across a
+  change of S (the ticks counted so far are rescaled); the frame grace stays what it is, a
+  fraction of the tick's period, which at S is `dt / S`. Nothing in the physics path changes: dt, the timestamps
+  sent to ArduPilot and every pose a camera is stamped with are sim time as before; only how
+  much wall time a tick takes does. Strict mode is not wall-paced and ignores `sim_speedup`.
+  With no vehicle above 1x the pacing is the wall clock exactly as it was.
+
 Spawn/despawn only ever happens at a tick boundary (step 1), so mid-step body creation never occurs.
 
 ## Vehicle model (v1: X-quad, parameterized)

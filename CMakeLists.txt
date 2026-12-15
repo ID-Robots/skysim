@@ -404,9 +404,14 @@ target_link_libraries(test_streamer PRIVATE skysim_terrain skysim_core)
 target_compile_options(test_streamer PRIVATE -Wall -Wextra -Wshadow)
 add_test(NAME streamer COMMAND test_streamer)
 
+add_executable(test_pacing tests/test_pacing.cpp)
+target_include_directories(test_pacing PRIVATE src)
+target_compile_options(test_pacing PRIVATE -Wall -Wextra -Wshadow)
+add_test(NAME pacing COMMAND test_pacing)
+
 set_tests_properties(
     packets json frames quad world collision endpoint manager api radio radio_api thread_pool streamer still cpus
-    video video_api dock_marker dock_api
+    video video_api dock_marker dock_api pacing
     PROPERTIES LABELS "unit"
 )
 

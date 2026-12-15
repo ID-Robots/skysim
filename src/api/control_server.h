@@ -44,6 +44,7 @@ struct VehicleInfo {
     bool gimbal = false;
     double gimbal_pitch_rad = 0.0;
     double gimbal_yaw_rad = 0.0;
+    double sim_speedup = 1.0; // the --speedup its SITL runs at, as spawned (TASK-2763)
 };
 
 // The pilot camera's achieved rate and cost (RenderService::Stats), so a laggy stream can be
@@ -132,6 +133,7 @@ struct MetricsInfo {
     double sim_time_s = 0.0;
     size_t vehicles = 0;
     size_t resident_tiles = 0; // streamed-in city tiles (M5 memory bound observable)
+    double world_speedup = 1.0; // interactive: sim seconds per wall second paced at (TASK-2763)
     CameraMetrics camera;
     VideoMetrics video;
 };
