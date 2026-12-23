@@ -115,8 +115,13 @@ BodyWrench compute_wrench(const QuadPlaneParams &p, QuadPlaneState &s, const std
     // (SIM_Plane.cpp:379, SIM_Aircraft.cpp:1379), which counts the density twice: 1.6 % less at 164 m.
     const double qs = 0.5 * air.density * airspeed * airspeed * p.wing_area_m2;
 
-    const double lift = qs * lift_coefficient(p, alpha);
-    const double drag = qs * drag_coefficient(p, alpha);
+    // The wing and the elevator work on the air along the chord only. The reference takes all of it,
+    // so in a hover with the wind on the beam, where alpha is the angle of two speeds near zero, its
+    // wing pushes up or down with every centimetre per second: 14 N in 5 m/s, 58 N in 10.
+    const double q_chord = 0.5 * air.density * (v[0] * v[0] + v[2] * v[2]) * p.wing_area_m2;
+
+    const double lift = q_chord * lift_coefficient(p, alpha);
+    const double drag = q_chord * drag_coefficient(p, alpha);
     const double fx = lift * std::sin(alpha) - drag * std::cos(alpha);
     const double fy = qs * (p.cy_beta * beta + p.cy_rudder * s.rudder);
     const double fz = -lift * std::cos(alpha) - drag * std::sin(alpha);
@@ -131,9 +136,9 @@ BodyWrench compute_wrench(const QuadPlaneParams &p, QuadPlaneState &s, const std
     double roll = qs * p.span_m *
                   (p.roll_beta * beta + span_rate * (p.roll_p * rate[0] + p.roll_r * rate[2]) +
                    p.roll_aileron * s.aileron + p.roll_rudder * s.rudder);
-    double pitch = qs * p.chord_m *
-                   (p.pitch_0 + p.pitch_alpha * std::sin(alpha) + chord_rate * p.pitch_q * rate[1] +
-                    p.pitch_elevator * s.elevator);
+    double pitch =
+        p.chord_m * (q_chord * (p.pitch_0 + p.pitch_alpha * std::sin(alpha) + p.pitch_elevator * s.elevator) +
+                     qs * chord_rate * p.pitch_q * rate[1]);
     double yaw =
         qs * p.span_m *
         (p.yaw_beta * beta + span_rate * (p.yaw_p * rate[0] + p.yaw_r * rate[2]) + p.yaw_rudder * s.rudder);

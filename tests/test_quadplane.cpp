@@ -160,6 +160,21 @@ void test_lift_and_drag(const QuadPlaneParams &p) {
     CHECK(std::fabs(wing(20.0, 0.05) / wing(10.0, 0.05) - 4.0) < 1e-6);
 }
 
+// Hovering with the wind on the beam: it pushes the aircraft sideways and turns the nose into it, and
+// the wing, with no air along its chord, neither lifts nor drops it however alpha turns.
+void test_beam_wind(const QuadPlaneParams &p) {
+    for (double side : {10.0, -10.0}) {
+        for (double down : {-0.05, 0.0, 0.05}) {
+            QuadPlaneState s;
+            const auto w = compute_wrench(p, s, idle(), {{0.0, side, down}, {}, kSeaLevelDensity}, kDt);
+            CHECK(std::copysign(1.0, side) * w.force_frd[1] < -10.0);
+            CHECK(std::copysign(1.0, side) * w.torque_frd[2] > 0.0);
+            CHECK(std::fabs(w.force_frd[2]) < 0.01);
+            CHECK(std::fabs(w.torque_frd[1]) < 0.01);
+        }
+    }
+}
+
 void test_stall(const QuadPlaneParams &p) {
     // Lift grows up to the stall (27 degrees) and most of it is gone 6 degrees later.
     const double at_20 = lift_coefficient(p, 20.0 * kDeg);
@@ -295,6 +310,7 @@ int main() {
     test_lift_mixer(p);
     test_surfaces_and_forward_motor(p);
     test_lift_and_drag(p);
+    test_beam_wind(p);
     test_stall(p);
     test_pitot();
     test_transition(p);
