@@ -370,9 +370,9 @@ camera feed alike — see [Survey stills](#survey-stills-and-the-reconstruction-
 
 | Endpoint | Effect |
 |----------|--------|
-| `POST /vehicles` `{"instance":N, "launch_process":true, "sim_speedup":S}` (all fields optional) | reserve a requested or next-free ArduPilot instance (optionally forks arducopter) → `{id, instance, json_port, mavlink_tcp}`. `sim_speedup` (TASK-2763): the `--speedup` its SITL runs at, 1..100 (default 1, outside is `400`); interactive paces the world at the slowest connected, not frozen vehicle's (docs/DESIGN.md, "Speed-up") |
+| `POST /vehicles` `{"instance":N, "launch_process":true, "sim_speedup":S, "frame":"quad_x"}` (all fields optional) | reserve a requested or next-free ArduPilot instance (optionally forks arducopter) → `{id, instance, json_port, mavlink_tcp, frame}`. `frame` (TASK-3860): `quad_x` (default) or `quadplane`, the airframe of an ArduPlane VTOL ([`docs/QUADPLANE.md`](docs/QUADPLANE.md)); another name, or a quadplane with `launch_process`, is `400` and spawns nothing. `sim_speedup` (TASK-2763): the `--speedup` its SITL runs at, 1..100 (default 1, outside is `400`); interactive paces the world at the slowest connected, not frozen vehicle's (docs/DESIGN.md, "Speed-up") |
 | `DELETE /vehicles/{id}` | despawn, release instance, kill managed process |
-| `GET /vehicles` | per-vehicle: connected, frozen, silent_ticks, pos_ned, `midair_collisions`, `building_contacts`, `sim_speedup`; `radio` when a radio field is set |
+| `GET /vehicles` | per-vehicle: connected, frozen, silent_ticks, pos_ned, `midair_collisions`, `building_contacts`, `sim_speedup`, `frame`; `radio` when a radio field is set |
 | `GET /metrics` | tick p50/p99 µs, straggler_events, freezes, resident_tiles, `world_speedup` (interactive: sim seconds per wall second it paces at); `camera` (`null` when off): `target_fps`, achieved `fps` per watched vehicle, `watched`, `render_ms` / `render_ms_max` / `encode_ms` per frame, `threads`, `frames_drawn`, `frames_reused`, `landing` (vehicles on the landing camera), `ground_cache_mb` / `ground_cache_budget_mb` / `ground_tiles_built`; `video` (`null` when RTSP is off): `rtsp_port`, `streams`, `clients`, `threads`, `encode_ms`, `frames_encoded`, `frames_dropped`, `keyframes`, `bytes_sent` |
 | `POST /mission/check` `{"waypoints_ned":[[n,e,d],...], "clearance_m":1.0}` | sweep a planned route through loaded building geometry → `{checked, clear, hits}`; `clearance_m` 1 when absent, `0` the bare centreline |
 | `PUT` / `GET` / `DELETE /radio` | set, read or clear the simulated 4G radio field (carriers, towers, coverage holes) |
@@ -554,6 +554,7 @@ Replace these with the Guardian bench's measured per-call tokens and latency onc
 | `--stream-radius` / `--stream-max` | City tile residency around each vehicle |
 | `--physics-threads` | Opt a single huge world into Jolt's thread pool (only worth it past ~1000 bodies) |
 | `--io-threads` | Fan the reply path across cores (helps past ~48 vehicles) |
+| `--frame quad_x\|quadplane` | Airframe of the `--vehicles` ([`docs/QUADPLANE.md`](docs/QUADPLANE.md)); `POST /vehicles` names its own |
 | `--canned` | M1 protocol-debug mode |
 | `--radio-spec field.json` | Start with a simulated radio field ([`docs/RADIO.md`](docs/RADIO.md)); `PUT /radio` can replace it |
 | `--still-concurrency N` | Survey stills rendering at once (2; 0 = still route off); more get `503` + `Retry-After` |
@@ -565,6 +566,7 @@ already owns the instance-0 SITL ports):
 
 ```bash
 python3 tools/harness/conformance.py --base-instance 1 [--vehicles 10]   # mission gate
+python3 tools/harness/vtol_conformance.py --rounds 3                     # VTOL: needs arduplane
 python3 tools/harness/churn.py --sim ./build/skysim                      # spawn/despawn 100×
 PYTHONPATH=tools/harness python3 tools/harness/determinism.py --base-instance 1
 PYTHONPATH=tools/harness python3 tools/harness/collision_demo.py --base-instance 1
@@ -658,7 +660,7 @@ Pending human sign-off on the flight model: `k_thrust=7.65e-6`, linear-only drag
 ```
 src/protocol/   servo packet ABI + state JSON emitter + UDP endpoints (no Jolt)
 src/core/       frames.h (NED/FRD <-> Jolt), world.cpp (the ONLY Jolt-aware TU), metrics
-src/vehicle/    motor lag + X-quad mixer + instance allocator / process manager
+src/vehicle/    motor lag + X-quad mixer + ArduPlane quadplane + instance allocator / process manager
 src/terrain/    OBJ -> MeshShape cooker + proximity tile streamer
 src/api/        REST control plane (cpp-httplib)
 src/radio/      simulated 4G radio field: spec validation + deterministic RSRP/SINR model

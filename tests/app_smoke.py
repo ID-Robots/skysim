@@ -278,6 +278,51 @@ def case_camera_idle(tmp: str) -> None:
     check("drawn only while somebody is watching" in log, "camera startup line says it draws on demand")
 
 
+def case_quadplane(tmp: str) -> None:
+    """The VTOL airframe (TASK-3860): lift motors on outputs 5-8, flown twice the same from a
+    tape, an airspeed in its reply, and beside an X quad in one world."""
+    rec = os.path.join(tmp, "quadplane.csv")
+    pwm = ["1500", "1500", "1000", "1500"] + ["1900"] * 4 + ["1500"] * 8
+    with open(rec, "w") as f:
+        for tick in range(400):
+            f.write(f"{tick},0,800," + ",".join(pwm) + "\n")
+    truth = []
+    for run in ("a", "b"):
+        out = os.path.join(tmp, f"quadplane_{run}.csv")
+        rc = subprocess.run([SIM, "--vehicles", "1", "--frame", "quadplane", "--replay-servo", rec,
+                             "--truth-log", out, "--wind", "2,0,0", "--gust", "0.5,1", "--seed", "7"],
+                            capture_output=True, text=True, timeout=60)
+        check(rc.returncode == 0, f"quadplane replay exit ({rc.returncode}: {rc.stderr})")
+        truth.append(open(out).read())
+    check(truth[0] == truth[1], "quadplane replay is deterministic")
+    check(float(truth[0].splitlines()[-1].split(",")[4]) < -0.3, "quadplane climbs on outputs 5-8")
+
+    port = 18649
+    proc = subprocess.Popen([SIM, "--vehicles", "0", "--base-instance", "91", "--wind", "3,4,0",
+                             "--api-port", str(port)])
+    time.sleep(1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    try:
+        plane = api(port, "POST", "/vehicles", b'{"frame":"quadplane"}')
+        check(plane["frame"] == "quadplane", "spawn answers with the airframe")
+        # Nose north in a wind from the south at 3 m/s: a pitot reads nothing from behind.
+        reply = json.loads(exchange(s, servo(0, 1000), plane["json_port"]))
+        check(reply.get("airspeed") == 0.0, f"quadplane sends an airspeed ({reply})")
+        check(api(port, "DELETE", f"/vehicles/{plane['id']}")["ok"], "quadplane despawns")
+        quad = api(port, "POST", "/vehicles", b"{}")
+        check(quad["frame"] == "quad_x", "no frame is the X quad")
+        reply = json.loads(exchange(s, servo(0, 1000), quad["json_port"]))
+        check("airspeed" not in reply, "an X quad sends no airspeed")
+        deadline = time.time() + 5
+        while (seen := [v["frame"] for v in listed(port, 1)]) != ["quad_x"] and time.time() < deadline:
+            time.sleep(0.02)
+        check(seen == ["quad_x"], f"the list names the airframe ({seen})")
+    finally:
+        s.close()
+        check(stop(proc) == 0, "quadplane clean shutdown")
+
+
 def case_strict_abort() -> None:
     proc = subprocess.Popen([SIM, "--vehicles", "2", "--base-instance", "94",
                              "--strict-timeout", "1"],
@@ -302,6 +347,7 @@ def case_strict_abort() -> None:
 
 def case_bad_args() -> None:
     for args in (["--wind", "garbage"], ["--gust", "x"], ["--time-mode", "warp"],
+                 ["--frame", "warp"],
                  ["--vehicles", "-1"], ["--unknown-flag"], ["--dt"],
                  ["--still-concurrency", "17"], ["--still-threads", "0"], ["--texture-seed", "-1"],
                  ["--texture-seed", "2x"], ["--camera-threads", "-1"], ["--camera-threads", "2x"]):
@@ -316,6 +362,7 @@ def main() -> int:
         case_replay(tmp)
         case_radio(tmp)
         case_camera_idle(tmp)
+        case_quadplane(tmp)
     case_canned()
     case_physics_udp()
     case_rest()

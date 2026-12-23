@@ -74,6 +74,11 @@ struct VehicleTruth {
     bool battery_valid = false;
     double battery_voltage_v = 0.0;
     double battery_current_a = 0.0;
+    // Optional airspeed, emitted iff airspeed_valid: what a pitot tube along the nose reads, as
+    // equivalent airspeed (docs/PROTOCOL.md). ArduPlane needs it: without it SIM_JSON takes the
+    // ground speed, which is wrong in any wind. Copters are sent none.
+    bool airspeed_valid = false;
+    double airspeed_mps = 0.0;
 };
 
 // Serialize one reply datagram: single JSON object, '\n'-terminated, snprintf into buf,

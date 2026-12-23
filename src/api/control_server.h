@@ -45,6 +45,7 @@ struct VehicleInfo {
     double gimbal_pitch_rad = 0.0;
     double gimbal_yaw_rad = 0.0;
     double sim_speedup = 1.0; // the --speedup its SITL runs at, as spawned (TASK-2763)
+    const char *frame = vehicle::kFrameQuadX; // its airframe, as spawned (TASK-3860)
 };
 
 // The pilot camera's achieved rate and cost (RenderService::Stats), so a laggy stream can be

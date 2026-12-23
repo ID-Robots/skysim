@@ -239,17 +239,18 @@ std::vector<core::Vec3> parse_waypoints(const std::string &body) {
 
 std::string vehicle_json(const VehicleInfo &v) {
     char buf[512];
-    std::snprintf(buf, sizeof(buf),
-                  "{\"id\":%u,\"instance\":%d,\"json_port\":%d,\"mavlink_tcp\":%d,"
-                  "\"connected\":%s,\"frozen\":%s,\"silent_ticks\":%llu,"
-                  "\"midair_collisions\":%llu,\"static_contacts\":%llu,"
-                  "\"building_contacts\":%llu,\"pos_ned\":[%.3f,%.3f,%.3f],\"sim_speedup\":%g}",
-                  v.id, v.instance, v.json_port, v.mavlink_tcp_port, v.connected ? "true" : "false",
-                  v.frozen ? "true" : "false", static_cast<unsigned long long>(v.silent_ticks),
-                  static_cast<unsigned long long>(v.midair_collisions),
-                  static_cast<unsigned long long>(v.static_contacts),
-                  static_cast<unsigned long long>(v.building_contacts), v.pos_ned[0], v.pos_ned[1],
-                  v.pos_ned[2], v.sim_speedup);
+    std::snprintf(
+        buf, sizeof(buf),
+        "{\"id\":%u,\"instance\":%d,\"json_port\":%d,\"mavlink_tcp\":%d,"
+        "\"connected\":%s,\"frozen\":%s,\"silent_ticks\":%llu,"
+        "\"midair_collisions\":%llu,\"static_contacts\":%llu,"
+        "\"building_contacts\":%llu,\"pos_ned\":[%.3f,%.3f,%.3f],\"sim_speedup\":%g,\"frame\":\"%s\"}",
+        v.id, v.instance, v.json_port, v.mavlink_tcp_port, v.connected ? "true" : "false",
+        v.frozen ? "true" : "false", static_cast<unsigned long long>(v.silent_ticks),
+        static_cast<unsigned long long>(v.midair_collisions),
+        static_cast<unsigned long long>(v.static_contacts),
+        static_cast<unsigned long long>(v.building_contacts), v.pos_ned[0], v.pos_ned[1], v.pos_ned[2],
+        v.sim_speedup, v.frame);
     return buf;
 }
 
@@ -1082,6 +1083,24 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
             reply_error(res, 400, "invalid JSON: " + parse_error);
             return;
         }
+        // Its airframe (TASK-3860), read the same way. Absent or null: the X quad. A name this
+        // build does not know spawns nothing: an ArduPlane on a quad's motors only crashes.
+        if (const radio::json::Value *frame = doc && doc->is_object() ? field(*doc, "frame") : nullptr) {
+            if (!frame->is_string() || !vehicle::known_frame(frame->text)) {
+                reply_error(res, 400, "frame must be \"quad_x\" or \"quadplane\"");
+                return;
+            }
+            cmd.request.frame = frame->text;
+        } else if (!doc && req.body.find("frame") != std::string::npos) {
+            reply_error(res, 400, "invalid JSON: " + parse_error);
+            return;
+        }
+        if (cmd.request.launch_process && cmd.request.frame != vehicle::kFrameQuadX) {
+            reply_error(res, 400,
+                        "launch_process starts an arducopter: start a quadplane's arduplane yourself");
+            return;
+        }
+        const std::string frame_name = cmd.request.frame;
         // The vehicle's own camera (TASK-2661), checked here so a bad one spawns nothing. A body
         // that is not JSON spawns, unless it says "camera", which then cannot be read. With the
         // camera off (no camera_check) it is ignored, as the spawn would ignore it.
@@ -1115,8 +1134,10 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
             return;
         }
         char buf[256];
-        std::snprintf(buf, sizeof(buf), "{\"id\":%u,\"instance\":%d,\"json_port\":%d,\"mavlink_tcp\":%d}",
-                      result->id, result->instance, result->json_port, result->mavlink_tcp_port);
+        std::snprintf(buf, sizeof(buf),
+                      "{\"id\":%u,\"instance\":%d,\"json_port\":%d,\"mavlink_tcp\":%d,\"frame\":\"%s\"}",
+                      result->id, result->instance, result->json_port, result->mavlink_tcp_port,
+                      frame_name.c_str());
         res.set_content(buf, "application/json");
     });
 

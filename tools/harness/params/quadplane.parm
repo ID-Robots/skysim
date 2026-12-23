@@ -1,0 +1,29 @@
+# skysim overlay for an ArduPlane quadplane (TASK-3860), appended after ArduPilot's own
+# default_params/quadplane.parm. No FRAME_TYPE: that is copter's; a quadplane's Q_FRAME_CLASS and
+# Q_FRAME_TYPE default to an X quad, which is what src/vehicle/quadplane.cpp models.
+# 800 Hz physics (skysim --dt 0.00125) over a 400 Hz loop, as every SkyHub SITL runs: arming wants
+# a gyro rate of at least 1.8 x the loop rate.
+SIM_RATE_HZ 800
+SCHED_LOOP_RATE 400
+# RTL, a failsafe's included, ends in a vertical landing at home instead of circling over it.
+Q_RTL_MODE 1
+# QRTL comes home at this height, metres. ArduPlane's default is 15, which is among the buildings:
+# over the demo city it flew into the side of a 50 m one.
+Q_RTL_ALT 55
+# The camera gimbal on outputs 10 and 11, free on this airframe (src/vehicle/gimbal.h).
+MNT1_TYPE 7
+MNT1_PITCH_MIN -90
+MNT1_PITCH_MAX 20
+MNT1_YAW_MIN -180
+MNT1_YAW_MAX 180
+SERVO10_FUNCTION 7
+SERVO10_MIN 1100
+SERVO10_MAX 1900
+SERVO11_FUNCTION 6
+SERVO11_MIN 1100
+SERVO11_MAX 1900
+# skysim's rng_1, as in rangefinder.parm.
+RNGFND1_TYPE 100
+RNGFND1_ORIENT 25
+RNGFND1_MIN 0.05
+RNGFND1_MAX 40
