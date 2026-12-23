@@ -47,7 +47,8 @@ dock marker, rangefinders, wind and collisions are the X quad's code, unchanged.
 **Where it is not the reference.** Past the stall the wing's drag is a flat plate's: the reference
 keeps the induced drag of an unstalled wing, a coefficient over 20 when the wind comes from behind a
 hover. The air loads take the true airspeed with the density, where the reference takes the equivalent
-airspeed and so counts the density twice (1.6 % less at 164 m). Sideslip and the pitching moment have no jump
+airspeed and so counts the density twice (1.6 % less at 164 m). The wing takes the air along its chord
+only: the reference's takes a wind on the beam too, and pushes a hovering aircraft up or down. Sideslip and the pitching moment have no jump
 when the air comes from the tail. Lift thrust
 does not sag with the battery, as the X quad's does not. The collision box is the span wide and
 0.2 m high, both from the reference, and 1 m long, which is our choice: the reference has no length.
@@ -74,14 +75,17 @@ loop. Every round is two flights. Positions are skysim's own, not the autopilot'
 | | QRTL | 0.00 / 0.00 m | 19.5-26.0 m/s | climbing to 55.6 m | **0.028 m** |
 | the SITL image's own `sitl.sh`, interactive, real time | mission | 2.05 / 0.00 m | 23.9-26.3 m/s | 53.2-57.8 m | **0.098 m** |
 | | QRTL | 0.00 / 0.00 m | 19.6-26.0 m/s | climbing to 55.6 m | **0.054 m** |
-| wind 4.5 m/s, gusts 1 m/s | mission | 2.38 / 0.00 m | 23.2-27.4 m/s | 52.0-58.6 m | 1.199 m |
-| | QRTL | 0.06 / 0.00 m | 24.5-25.9 m/s | climbing to 40.0 m | 0.461 m |
+| wind 4.5 m/s, gusts 1 m/s, 1 | mission | 2.96 / 0.75 m | 22.9-28.4 m/s | 52.2-58.4 m | **0.432 m** |
+| | QRTL | 0.00 / 0.00 m | 23.5-25.9 m/s | climbing to 29.7 m | **0.218 m** |
+| 2 | mission | 2.98 / 0.60 m | 22.9-28.8 m/s | 51.8-58.1 m | **0.520 m** |
+| | QRTL | 0.00 / 0.00 m | 23.3-25.7 m/s | climbing to 28.2 m | **0.283 m** |
+| 3 | mission | 2.93 / 0.76 m | 22.9-28.4 m/s | 52.2-58.4 m | **0.427 m** |
+| | QRTL | 0.00 / 0.00 m | 23.7-26.0 m/s | climbing to 30.3 m | **0.208 m** |
 
 No crash, failsafe or EKF message, and no building contact, in any of them. A transition to forward
-flight takes 9-10 s and is over at about 18 m/s; a mission is 186 s, a QRTL flight 135 s. **In gusts
-the 1 m landing is not met every time**: the aircraft swings about 1 m around the dock, touched down
-0.3 m from it and slid 1 m on its box before ArduPlane saw the landing. In the same wind without
-gusts it holds the hover within 0.1 m and landed 0.30 m away.
+flight takes 9-10 s and is over at about 18 m/s; a mission is 186 s, a QRTL flight 135 s. The wind
+rows, and again three calm rounds and one in the demo city (0.04 to 0.11 m from home), were flown with the
+wing taking the air along its chord only; before that, landings in these gusts were 1.3 to 3.5 m off.
 
 Hovering 12.9 m over its dock at heading 0.3 deg the RTSP frame and a `still.jpg?gimbal=1` both show
 marker 228 upright and within 7 px of the centre, as [DOCK_MARKER.md](DOCK_MARKER.md) says; the SITL's
