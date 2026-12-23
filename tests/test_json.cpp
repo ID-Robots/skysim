@@ -99,6 +99,19 @@ int main() {
     CHECK(sb.find(", ") == std::string::npos);
     CHECK(sb.back() == '\n');
 
+    // Airspeed (TASK-3860) is optional too: only an airframe with a pitot sends it, under the key
+    // SIM_JSON's table spells, and a copter's reply does not grow.
+    CHECK(std::string(buf, nb).find("airspeed") == std::string::npos);
+    skysim::protocol::VehicleTruth plane = batt;
+    plane.airspeed_valid = true;
+    plane.airspeed_mps = 25.12345;
+    const size_t na = skysim::protocol::build_state_json(plane, buf, sizeof(buf));
+    const std::string sa(buf, na);
+    CHECK(sa.find(",\"airspeed\":25.1234,") != std::string::npos ||
+          sa.find(",\"airspeed\":25.1235,") != std::string::npos);
+    CHECK(sa.find("\"battery\":{\"voltage\":11.4321,\"current\":27.5000}") != std::string::npos);
+    CHECK(sa.size() == sb.size() + std::strlen(",\"airspeed\":25.1234"));
+
     // Overflow contract: returns 0 when the buffer is too small.
     char tiny[32];
     CHECK(skysim::protocol::build_state_json(t, tiny, sizeof(tiny)) == 0);

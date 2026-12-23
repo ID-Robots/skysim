@@ -174,6 +174,7 @@ target_compile_options(skysim_protocol PRIVATE -Wall -Wextra -Wshadow)
 add_library(skysim_vehicle STATIC
     src/vehicle/motor_model.cpp
     src/vehicle/quad.cpp
+    src/vehicle/quadplane.cpp
     src/vehicle/manager.cpp
 )
 target_include_directories(skysim_vehicle PUBLIC src)
@@ -317,6 +318,11 @@ target_link_libraries(test_quad PRIVATE skysim_vehicle)
 target_compile_options(test_quad PRIVATE -Wall -Wextra -Wshadow)
 add_test(NAME quad COMMAND test_quad)
 
+add_executable(test_quadplane tests/test_quadplane.cpp)
+target_link_libraries(test_quadplane PRIVATE skysim_vehicle skysim_core)
+target_compile_options(test_quadplane PRIVATE -Wall -Wextra -Wshadow)
+add_test(NAME quadplane COMMAND test_quadplane)
+
 add_executable(test_world tests/test_world.cpp)
 target_link_libraries(test_world PRIVATE skysim_core)
 target_compile_options(test_world PRIVATE -Wall -Wextra -Wshadow)
@@ -410,7 +416,7 @@ target_compile_options(test_pacing PRIVATE -Wall -Wextra -Wshadow)
 add_test(NAME pacing COMMAND test_pacing)
 
 set_tests_properties(
-    packets json frames quad world collision endpoint manager api radio radio_api thread_pool streamer still cpus
+    packets json frames quad quadplane world collision endpoint manager api radio radio_api thread_pool streamer still cpus
     video video_api dock_marker dock_api pacing
     PROPERTIES LABELS "unit"
 )

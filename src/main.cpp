@@ -41,11 +41,14 @@
 #include "vehicle/gimbal.h"
 #include "vehicle/manager.h"
 #include "vehicle/quad.h"
+#include "vehicle/quadplane.h"
 
 namespace {
 
 struct Options {
     int vehicles = 1;
+    // The airframe of those vehicles (--frame quad_x|quadplane); POST /vehicles names its own.
+    std::string frame = skysim::vehicle::kFrameQuadX;
     int base_instance = 0;
     // 800 Hz, matching the rate the README/DESIGN document and benchmark. It is also
     // the lowest rate ArduPilot copter will arm at under --model json: pre-arm requires
@@ -214,6 +217,12 @@ Options parse_args(int argc, char **argv) {
         };
         if (std::strcmp(argv[i], "--vehicles") == 0) {
             o.vehicles = std::atoi(need_value("--vehicles"));
+        } else if (std::strcmp(argv[i], "--frame") == 0) {
+            o.frame = need_value("--frame");
+            if (!skysim::vehicle::known_frame(o.frame)) {
+                std::fprintf(stderr, "skysim: --frame must be quad_x or quadplane\n");
+                std::exit(2);
+            }
         } else if (std::strcmp(argv[i], "--base-instance") == 0) {
             o.base_instance = std::atoi(need_value("--base-instance"));
         } else if (std::strcmp(argv[i], "--dt") == 0) {
@@ -514,6 +523,8 @@ struct VehicleSlot {
     skysim::core::Vec3 home_ned{};
     skysim::vehicle::QuadParams params;
     std::array<skysim::vehicle::MotorState, 4> motors{};
+    // The airframe when it is not the X quad of params and motors (TASK-3860).
+    std::unique_ptr<skysim::vehicle::QuadPlane> quadplane;
     skysim::core::BodyState state;
     char last_json[1024];
     size_t last_json_len = 0;
@@ -551,6 +562,39 @@ struct VehicleSlot {
 
 using Fleet = std::vector<std::unique_ptr<VehicleSlot>>;
 
+// Give a slot its airframe; `ground_amsl_m` is what a quadplane's air density is taken from.
+void set_frame(VehicleSlot &v, const std::string &frame, double ground_amsl_m) {
+    if (frame == skysim::vehicle::kFrameQuadPlane) {
+        v.quadplane = std::make_unique<skysim::vehicle::QuadPlane>();
+        v.quadplane->ground_amsl_m = ground_amsl_m;
+    }
+}
+
+// The rigid body of a slot's airframe, resting just above the ground plane `east_m` from the origin.
+skysim::core::VehicleBodyParams body_params(const VehicleSlot &v, double east_m) {
+    skysim::core::VehicleBodyParams bp;
+    bp.mass_kg = v.params.mass_kg;
+    bp.inertia_diag_frd = {v.params.inertia_diag[0], v.params.inertia_diag[1], v.params.inertia_diag[2]};
+    if (v.quadplane) {
+        const auto &p = v.quadplane->params;
+        bp.mass_kg = p.mass_kg;
+        bp.inertia_diag_frd = {p.inertia_diag[0], p.inertia_diag[1], p.inertia_diag[2]};
+        bp.half_extents_frd = {p.half_extents[0], p.half_extents[1], p.half_extents[2]};
+    }
+    bp.start_pos_ned = {0.0, east_m, -(bp.half_extents_frd[2] + 0.005)};
+    return bp;
+}
+
+// The velocity of a vehicle through the air, in its body axes.
+skysim::core::Vec3 air_velocity_frd(const skysim::core::BodyState &s, const skysim::core::Vec3 &wind) {
+    return skysim::core::quat_rotate_inverse(
+        s.quat_ned_frd, {s.vel_ned[0] - wind[0], s.vel_ned[1] - wind[1], s.vel_ned[2] - wind[2]});
+}
+
+double air_density_at(const VehicleSlot &v) {
+    return skysim::vehicle::air_density(v.quadplane->ground_amsl_m - v.state.pos_ned[2]);
+}
+
 skysim::protocol::VehicleTruth truth_from_state(const skysim::core::BodyState &s, double t) {
     skysim::protocol::VehicleTruth out{};
     out.timestamp_s = t;
@@ -579,9 +623,10 @@ skysim::protocol::VehicleTruth truth_from_state(const skysim::core::BodyState &s
 // derived from that.
 void step_battery(VehicleSlot &v, const std::array<uint16_t, 16> &pwm, double dt_s) {
     // Mean normalised throttle across the four motors, from standard 1100-1900 PWM.
+    const size_t first = v.quadplane ? skysim::vehicle::kLiftOutput : 0;
     double demand = 0.0;
-    for (int k = 0; k < 4; ++k) {
-        const double norm = (static_cast<double>(pwm[k]) - 1100.0) / 800.0;
+    for (size_t k = 0; k < 4; ++k) {
+        const double norm = (static_cast<double>(pwm[first + k]) - 1100.0) / 800.0;
         demand += std::clamp(norm, 0.0, 1.0);
     }
     demand /= 4.0;
@@ -589,6 +634,9 @@ void step_battery(VehicleSlot &v, const std::array<uint16_t, 16> &pwm, double dt
     // Quadratic in throttle: drawing twice the thrust costs appreciably more than twice
     // the current, which is why an aggressive climb eats a pack so much faster than a hover.
     v.battery_current_a = v.battery.idle_a + v.battery.hover_a * demand * demand;
+    if (v.quadplane) {
+        v.battery_current_a += v.quadplane->params.forward_current_max_a * v.quadplane->state.throttle;
+    }
     v.battery_consumed_mah += v.battery_current_a * (dt_s / 3600.0) * 1000.0;
 
     const double used = std::clamp(v.battery_consumed_mah / v.battery.capacity_mah, 0.0, 1.0);
@@ -619,13 +667,19 @@ void step_world(skysim::core::World &world, Fleet &fleet, double dt_s, FILE *tru
             }
             std::fputc('\n', record_log);
         }
-        const skysim::core::Vec3 v_air_ned{v.state.vel_ned[0] - wind[0], v.state.vel_ned[1] - wind[1],
-                                           v.state.vel_ned[2] - wind[2]};
-        const auto vel_frd = skysim::core::quat_rotate_inverse(v.state.quat_ned_frd, v_air_ned);
+        const auto vel_frd = air_velocity_frd(v.state, wind);
         std::array<uint16_t, 16> pwm{};
         std::copy_n(v.pending.pwm.begin(), 16, pwm.begin());
         const double vel_air_frd[3] = {vel_frd[0], vel_frd[1], vel_frd[2]};
-        const auto wrench = skysim::vehicle::compute_wrench(v.params, v.motors, pwm, vel_air_frd, dt_s);
+        skysim::vehicle::BodyWrench wrench;
+        if (v.quadplane) {
+            const auto &gyro = v.state.gyro_frd;
+            const skysim::vehicle::AirData air{
+                {vel_frd[0], vel_frd[1], vel_frd[2]}, {gyro[0], gyro[1], gyro[2]}, air_density_at(v)};
+            wrench = skysim::vehicle::compute_wrench(v.quadplane->params, v.quadplane->state, pwm, air, dt_s);
+        } else {
+            wrench = skysim::vehicle::compute_wrench(v.params, v.motors, pwm, vel_air_frd, dt_s);
+        }
         step_battery(v, pwm, dt_s);
         world.apply_body_wrench(v.body_id, {wrench.force_frd[0], wrench.force_frd[1], wrench.force_frd[2]},
                                 {wrench.torque_frd[0], wrench.torque_frd[1], wrench.torque_frd[2]});
@@ -708,6 +762,12 @@ bool reply_one(VehicleSlot &v, skysim::core::World *world, const Options &opt, d
         truth.battery_valid = v.battery_voltage_v > 0.0;
         truth.battery_voltage_v = v.battery_voltage_v;
         truth.battery_current_a = v.battery_current_a;
+        if (v.quadplane) {
+            const auto air = air_velocity_frd(v.state, world->wind_ned());
+            const double vel[3] = {air[0], air[1], air[2]};
+            truth.airspeed_valid = true;
+            truth.airspeed_mps = skysim::vehicle::pitot_airspeed(vel, air_density_at(v));
+        }
     } else {
         truth = {};
         truth.timestamp_s = now_s;
@@ -820,6 +880,7 @@ struct App {
     std::unique_ptr<skysim::core::ThreadPool> io_pool;
     uint32_t next_vehicle_id = 1;
     double world_speedup = 1.0; // interactive: the speed-up the world is paced at (/metrics)
+    double ground_amsl_m = 0.0; // --spawn-home's altitude: the height of NED z = 0
 
     // Apply one streaming plan to the world. Returns true if anything actually changed.
     //
@@ -948,16 +1009,12 @@ struct App {
         return 0;
     }
 
-    std::unique_ptr<VehicleSlot> make_slot(int instance) {
+    std::unique_ptr<VehicleSlot> make_slot(int instance, const std::string &frame) {
         auto slot = std::make_unique<VehicleSlot>(instance);
         slot->vehicle_id = next_vehicle_id++;
-        skysim::core::VehicleBodyParams bp;
-        bp.mass_kg = slot->params.mass_kg;
-        bp.inertia_diag_frd = {slot->params.inertia_diag[0], slot->params.inertia_diag[1],
-                               slot->params.inertia_diag[2]};
+        set_frame(*slot, frame, ground_amsl_m);
         // Spawn on a 5 m east-spaced line by instance offset (deterministic, collision-free).
-        bp.start_pos_ned = {0.0, opt.spacing_m * (instance - opt.base_instance),
-                            -(bp.half_extents_frd[2] + 0.005)};
+        const auto bp = body_params(*slot, opt.spacing_m * (instance - opt.base_instance));
         slot->body_id = world->add_vehicle(bp);
         slot->home_ned = bp.start_pos_ned;
         slot->state = world->get_state(slot->body_id);
@@ -1006,7 +1063,7 @@ struct App {
                     instance = manager->allocate_instance();
                 }
                 try {
-                    auto slot = make_slot(instance);
+                    auto slot = make_slot(instance, spawn->request.frame);
                     slot->battery = spawn->request.battery;
                     slot->sim_speedup = spawn->request.sim_speedup;
                     if (spawn->request.launch_process) {
@@ -1021,7 +1078,8 @@ struct App {
                     }
                     result = skysim::vehicle::SpawnResult{slot->vehicle_id, instance, 9002 + 10 * instance,
                                                           5760 + 10 * instance};
-                    std::printf("skysim: spawned vehicle %u on instance %d\n", slot->vehicle_id, instance);
+                    std::printf("skysim: spawned vehicle %u on instance %d%s\n", slot->vehicle_id, instance,
+                                slot->quadplane ? " (quadplane)" : "");
                     // Its own camera (TASK-2661), in place before its first frame is drawn. Checked
                     // against the bounds by the control plane already; with the camera off there is
                     // nothing to apply it to.
@@ -1167,6 +1225,7 @@ struct App {
             info.gimbal_pitch_rad = g.pitch_rad;
             info.gimbal_yaw_rad = g.yaw_rad;
             info.sim_speedup = v->sim_speedup;
+            info.frame = v->quadplane ? skysim::vehicle::kFrameQuadPlane : skysim::vehicle::kFrameQuadX;
             infos.push_back(info);
         }
         skysim::api::MetricsInfo m;
@@ -1701,26 +1760,26 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (const auto home = spawn_anchor(opt.spawn_home)) {
+        app.ground_amsl_m = home->ground_amsl_m;
+    }
     for (int i = 0; i < opt.vehicles; ++i) {
         const int instance = app.manager->allocate_instance();
         if (opt.canned) {
             auto slot = std::make_unique<VehicleSlot>(instance);
             slot->vehicle_id = app.next_vehicle_id++;
+            set_frame(*slot, opt.frame, app.ground_amsl_m);
             app.fleet.push_back(std::move(slot));
         } else if (replaying) {
             auto slot = std::make_unique<VehicleSlot>();
             slot->vehicle_id = app.next_vehicle_id++;
             slot->instance = instance;
-            skysim::core::VehicleBodyParams bp;
-            bp.mass_kg = slot->params.mass_kg;
-            bp.inertia_diag_frd = {slot->params.inertia_diag[0], slot->params.inertia_diag[1],
-                                   slot->params.inertia_diag[2]};
-            bp.start_pos_ned = {0.0, opt.spacing_m * i, -(bp.half_extents_frd[2] + 0.005)};
-            slot->body_id = app.world->add_vehicle(bp);
+            set_frame(*slot, opt.frame, app.ground_amsl_m);
+            slot->body_id = app.world->add_vehicle(body_params(*slot, opt.spacing_m * i));
             slot->state = app.world->get_state(slot->body_id);
             app.fleet.push_back(std::move(slot));
         } else {
-            app.fleet.push_back(app.make_slot(instance));
+            app.fleet.push_back(app.make_slot(instance, opt.frame));
         }
         if (app.fleet.back()->endpoint) {
             std::printf("skysim: vehicle %u listening on udp %d\n", app.fleet.back()->vehicle_id,

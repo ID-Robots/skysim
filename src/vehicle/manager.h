@@ -34,8 +34,13 @@ struct BatteryPack {
     // it did before the pack became a per-vehicle property.
 };
 
+// The airframes a vehicle can be spawned with, by the name the control plane takes.
+inline constexpr const char *kFrameQuadX = "quad_x";        // ArduCopter X quad (quad.h)
+inline constexpr const char *kFrameQuadPlane = "quadplane"; // ArduPlane VTOL (quadplane.h, TASK-3860)
+inline bool known_frame(const std::string &name) { return name == kFrameQuadX || name == kFrameQuadPlane; }
+
 struct SpawnRequest {
-    std::string frame = "quad_x"; // only frame supported until per-frame TOML lands (M5+)
+    std::string frame = kFrameQuadX;
     bool launch_process = false;  // true => manager spawns an arducopter for this slot
     int instance = -1;            // >=0: caller-chosen instance (SkyHub gateway numbering);
                                   // -1: lowest free (skysim allocates)

@@ -104,10 +104,19 @@ the first message (`SIM_JSON.cpp:387-400`).
 Remaining optional keys (verified keytable spelling; lat/lon/alt, position, attitude,
 quaternion above are optional too):
 `rng_1`…`rng_6` (rangefinder, m) · `velocity_wind` `[n,e,d]` (m/s, earth-frame wind vector) ·
-`windvane {direction, speed}` (rad clockwise from nose / m/s, apparent) · `airspeed` (m/s) ·
+`windvane {direction, speed}` (rad clockwise from nose / m/s, apparent) · `airspeed` (m/s, below) ·
 `no_time_sync` (bool: opt out of clock slaving; forces default `AHRS_EKF_TYPE=10`,
 `SIM_JSON.cpp:406-416`) · `no_lockstep` (bool: SITL free-runs, non-blocking receive,
 `SIM_JSON.cpp:309-319,418-427`) · `rc {rc_1..rc_12}` (µs) · `battery {voltage, current}` (V, A).
+
+### `airspeed` (TASK-3860)
+
+What a pitot tube along the nose reads, as equivalent airspeed: `SIM_JSON.cpp:437-441` copies it into
+both `airspeed` and `airspeed_pitot`, and `SIM_Aircraft.cpp:410` hands `airspeed_pitot` to the
+airspeed sensor. Without the key ArduPilot takes the wind to be zero, so its airspeed is the ground
+speed. skysim sends it for a quadplane (after the `rng_*` keys, before `battery`) and never for an X
+quad, whose reply is what it always was. It is one more optional key: no packet struct and no
+required field changed.
 
 ### Upstream quirk: rangefinder copy is gated on the euler-attitude bit (Copter-4.7.0)
 
@@ -255,3 +264,5 @@ with ffprobe and a stdlib RTSP client in tests/rtsp_smoke.py, and by hand with G
 `tools/harness/conformance.py` launches N real SITL instances against the sim and asserts:
 heartbeat, EKF origin set, arm, GUIDED takeoff to 10 m ± 0.5 m, square mission, RTL, disarm.
 Run it after any protocol or vehicle-model change.
+`tools/harness/vtol_conformance.py` is its counterpart for the quadplane, with a real `arduplane`
+([QUADPLANE.md](QUADPLANE.md)).

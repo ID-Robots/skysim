@@ -59,6 +59,7 @@ int main() {
     std::atomic<double> last_clearance{-1.0};
     std::atomic<double> last_sim_speedup{0.0};
     std::atomic<size_t> spawns{0};
+    std::atomic<bool> last_quadplane{false};
 
     // Fake tick thread: drain + answer. Spawn -> fixed result; despawn and battery reset
     // -> ok iff id == 1.
@@ -75,6 +76,7 @@ int main() {
                     last_empty_v = s->request.battery.empty_v;
                     last_hover_a = s->request.battery.hover_a;
                     last_sim_speedup = s->request.sim_speedup;
+                    last_quadplane = s->request.frame == skysim::vehicle::kFrameQuadPlane;
                     ++spawns;
                     s->done.set_value(skysim::vehicle::SpawnResult{1, 30, 9302, 6060});
                 } else if (auto *d = std::get_if<DespawnCommand>(&cmd)) {
@@ -213,6 +215,27 @@ int main() {
             CHECK(r && r->status == 400);
         }
         CHECK(spawns.load() == spawned);
+
+        // TASK-3860: the vehicle's airframe. Absent or null is the X quad every caller had before.
+        CHECK(speed5 && speed5->body.find(R"("frame":"quad_x")") != std::string::npos);
+        CHECK(!last_quadplane.load());
+        auto plane = client.Post("/vehicles", R"({"instance":3,"frame":"quadplane"})", "application/json");
+        CHECK(plane && plane->status == 200 && last_quadplane.load());
+        CHECK(plane && plane->body.find(R"("frame":"quadplane")") != std::string::npos);
+        auto frame_null = client.Post("/vehicles", R"({"instance":3,"frame":null})", "application/json");
+        CHECK(frame_null && frame_null->status == 200 && !last_quadplane.load());
+        // An unknown airframe, an unreadable body that names one, or a quadplane with the server's
+        // own arducopter spawns nothing.
+        const size_t framed = spawns.load();
+        for (const char *bad :
+             {R"({"frame":"plane"})", R"({"frame":""})", R"({"frame":1})", R"({"frame":"quadplane",})",
+              "{'frame':'quadplane'}", R"({"frame":"quadplane","launch_process":true})"}) {
+            auto r = client.Post("/vehicles", bad, "application/json");
+            CHECK(r && r->status == 400);
+        }
+        CHECK(spawns.load() == framed);
+        auto listed = client.Get("/vehicles");
+        CHECK(listed && listed->body.find(R"("frame":"quad_x")") != std::string::npos);
 
         // Mission checks validate input before reaching the tick thread.
         auto mission_bad =

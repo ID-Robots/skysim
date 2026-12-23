@@ -77,6 +77,10 @@ Spawn/despawn only ever happens at a tick boundary (step 1), so mid-step body cr
   freestream velocity in the force model.
 - Ground contact: Jolt contact + slight contact softness; clamp reported `accel_body` spikes
   (e.g. ±16 g) so touchdown doesn't blow up the EKF. Tune against stock-SITL landings.
+- A second airframe, an ArduPlane quadplane (`src/vehicle/quadplane.*`, TASK-3860), is chosen per
+  vehicle at spawn and differs only in its body, its wrench, its battery draw and its airspeed; the world, camera,
+  gimbal, dock marker, rangefinders and collisions are the X quad's. See
+  [QUADPLANE.md](QUADPLANE.md).
 
 ## Terrain: scanned city
 

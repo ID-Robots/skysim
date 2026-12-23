@@ -2,6 +2,20 @@ Conformance + scale harnesses. `conformance.py` is the acceptance gate (M2+).
 M4 adds `churn.py` (spawn/despawn under load) and `scale.py` (N vehicles, tick p99 report).
 Requires: ARDUPILOT_ROOT env var, `pip install pymavlink`.
 
+## VTOL conformance (`vtol_conformance.py`, TASK-3860)
+
+`conformance.py`'s counterpart for the quadplane, with a real `arduplane`: each round flies a
+mission (vertical takeoff, transition, four waypoints, transition back, vertical landing) and a
+hover over the dock followed by a QRTL, and fails on a landing over 1 m from home, 10 m of height
+lost in a transition, a building contact or an ArduPilot crash, failsafe or EKF message. It writes
+`results.json`, a track and the STATUSTEXTs per flight, and with `--pictures` the pilot camera's
+picture in the hover, in forward flight and landing. Results: [`docs/QUADPLANE.md`](../../docs/QUADPLANE.md).
+
+```bash
+python3 tools/harness/vtol_conformance.py --rounds 3 --out build/vtol
+python3 tools/harness/vtol_conformance.py --rounds 1 --tiles build/demo_map/tiles --pictures
+```
+
 ## Fleet deconfliction bench (`fleet_bench.py`, TASK-3080)
 
 N real ArduPilot SITL copters (`--model json`, one container or process each) in one skysim

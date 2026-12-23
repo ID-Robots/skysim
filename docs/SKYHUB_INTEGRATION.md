@@ -226,6 +226,30 @@ external physics server — `skyhub_sitl@a616454 scripts/isaac_sim_startup.sh:34
   geo.txt for `--sfm-algorithm triangulation`: ODM 3.6 turns them into rotations tens of
   degrees off at this latitude (`opendm/photo.py` compute_opk).
 
+#### Flying a simulated VTOL (core, gateway)
+
+skysim flies an ArduPlane quadplane beside the X quads (TASK-3860, [QUADPLANE.md](QUADPLANE.md)),
+with the same camera, gimbal outputs, RTSP stream, dock marker, rangefinder and collision counters.
+A simulated VTOL can therefore use skysim like a simulated copter does. What each side sets:
+
+| Who | What | Value |
+|---|---|---|
+| gateway → skysim | `POST /vehicles` | the copter's body plus `"frame":"quadplane"`; never `launch_process` |
+| gateway | the reply | must have `"frame":"quadplane"`. A skysim from before TASK-3860 ignores the key and spawns an X quad, and its reply has no `frame`: delete the vehicle and fail the creation |
+| gateway → SITL env | `VEHICLE_TYPE` | `QuadPlane` |
+| gateway → SITL env | `SITL_MODEL` | `json:$SKYSIM_MODEL_IP`, as for a copter (without it: ArduPilot's built-in model, no skysim) |
+| gateway → SITL env | `SITL_LOOP_RATE_HZ` | half of skysim's physics rate, as for a copter: `400` at `SKYSIM_DT=0.00125` |
+| gateway → SITL env | `SIM_SPEEDUP` | the `sim_speedup` of the spawn |
+| gateway → SITL env | `SITL_BOOT_PARAMS` | `Q_RTL_ALT=<m>`, higher than every building between the mission and the dock (`55` in the demo city). ArduPlane's default is 15 (`ArduPlane/quadplane.cpp:180`): a QRTL then comes home among the buildings |
+| gateway → SITL env | `SITL_BOOT_PARAMS`, gimbal | the copter's: `MNT1_TYPE=7`, `SERVO10_FUNCTION=7` (pitch), `SERVO11_FUNCTION=6` (yaw), and their ranges |
+| gateway → SITL env | `SITL_BOOT_PARAMS`, anything else on an output | not on outputs 1-8: 1-4 are the surfaces and the throttle, 5-8 the lift motors |
+| core, SITL image | `scripts/sitl.sh` | nothing: its `QuadPlane` case already takes `SITL_MODEL` and sets `Q_RTL_MODE 1`, so an RTL ends in a vertical landing (default 0: it circles over home, `ArduPlane/quadplane.cpp:187`) |
+| core, camera | the RTSP or MJPEG address, the intrinsics, `GET /instances/<n>/camera/dock` | the copter's, by instance |
+| core, docking | the marker | the copter's: `DICT_7X7_250`, 228 outer, 11 inner, at the vehicle's home, upright with north up |
+
+Whatever rule keeps a VTOL off skysim or says it has no dock marker holds for a real VTOL only. Deploy
+skysim first, then the gateway.
+
 ### 2. skyhub_core (`sitl/` image)
 - **[C1] `scripts/sitl.sh`**: no change needed for the model (env `SITL_MODEL` already
   exists); add one conditional to append `/config/skysim.parm` to `DEFAULTS` (same

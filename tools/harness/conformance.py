@@ -84,7 +84,8 @@ def stop(proc: subprocess.Popen, timeout: float = 10.0) -> None:
         proc.wait()
 
 
-def launch_sitl(binary: str, instance: int, home: str, defaults: str) -> subprocess.Popen:
+def launch_sitl(binary: str, instance: int, home: str, defaults: str,
+                extra: tuple[str, ...] = ()) -> subprocess.Popen:
     run_dir = tempfile.mkdtemp(prefix=f"skysim_sitl_I{instance}_")
     cmd = [
         binary,
@@ -92,6 +93,7 @@ def launch_sitl(binary: str, instance: int, home: str, defaults: str) -> subproc
         "-I", str(instance),
         "--home", home,
         "--defaults", defaults,
+        *extra,
     ]
     log = open(os.path.join(run_dir, "sitl.log"), "w")  # kept for post-mortem debugging
     print(f"  [I{instance}] run dir: {run_dir}")

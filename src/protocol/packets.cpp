@@ -187,6 +187,9 @@ size_t build_state_json(const VehicleTruth &t, char *buf, size_t buf_size) {
         ok = append_lit(buf, cap, off, ",\"rng_", 6) && append_lit(buf, cap, off, &"123456"[i], 1) &&
              append_lit(buf, cap, off, "\":", 2) && append_fixed(buf, cap, off, t.rangefinder_m[i], 4);
     }
+    if (ok && t.airspeed_valid) {
+        ok = append_lit(buf, cap, off, ",\"airspeed\":") && append_fixed(buf, cap, off, t.airspeed_mps, 4);
+    }
     if (ok && t.battery_valid) {
         // ArduPilot reads these only when both bits are present (SIM_JSON.cpp), and
         // integrates current into consumed_mah — which is what makes capacity_remaining_pct
