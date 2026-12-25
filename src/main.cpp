@@ -1009,12 +1009,49 @@ struct App {
         return 0;
     }
 
-    std::unique_ptr<VehicleSlot> make_slot(int instance, const std::string &frame) {
+    // Stand a body at a start point (TASK-2750), stepped along the spawn line's --spacing until
+    // it is clear of every vehicle: centres further apart than the two half diagonals cannot touch at
+    // any attitude. Throws when no step within the range is clear; the bound ends a --spacing of 0.
+    void place_at(skysim::core::VehicleBodyParams &bp, const skysim::core::NorthEast &start) const {
+        const auto reach = [](const skysim::core::Vec3 &half) {
+            return std::hypot(half[0], half[1], half[2]);
+        };
+        constexpr int kMaxSteps = 10000;
+        for (int step = 0; step < kMaxSteps; ++step) {
+            const double east = start.east_m + step * opt.spacing_m;
+            if (!(std::fabs(east) <= skysim::vehicle::SpawnRequest::kMaxStartOffsetM)) {
+                break;
+            }
+            bp.start_pos_ned[0] = start.north_m;
+            bp.start_pos_ned[1] = east;
+            if (std::none_of(fleet.begin(), fleet.end(), [&](const auto &v) {
+                    const auto &at = v->state.pos_ned;
+                    const auto &here = bp.start_pos_ned;
+                    return std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2]) <=
+                           reach(bp.half_extents_frd) + reach(body_params(*v, 0.0).half_extents_frd);
+                })) {
+                return;
+            }
+        }
+        throw std::runtime_error("no clear ground at the start point");
+    }
+
+    std::unique_ptr<VehicleSlot> make_slot(int instance, const std::string &frame,
+                                           const std::optional<skysim::core::NorthEast> &start = {}) {
         auto slot = std::make_unique<VehicleSlot>(instance);
         slot->vehicle_id = next_vehicle_id++;
         set_frame(*slot, frame, ground_amsl_m);
-        // Spawn on a 5 m east-spaced line by instance offset (deterministic, collision-free).
-        const auto bp = body_params(*slot, opt.spacing_m * (instance - opt.base_instance));
+        // Spawn on a 5 m east-spaced line by instance offset (deterministic), unless the request names a
+        // point. A vehicle given a point may stand on the line, so a line spawn steps clear as well; not
+        // past the range (a long fleet) or with a --spacing of 0, which has nowhere to step.
+        const double line_east = opt.spacing_m * (instance - opt.base_instance);
+        auto bp = body_params(*slot, line_east);
+        if (start) {
+            place_at(bp, *start);
+        } else if (opt.spacing_m != 0.0 &&
+                   std::fabs(line_east) <= skysim::vehicle::SpawnRequest::kMaxStartOffsetM) {
+            place_at(bp, {0.0, line_east});
+        }
         slot->body_id = world->add_vehicle(bp);
         slot->home_ned = bp.start_pos_ned;
         slot->state = world->get_state(slot->body_id);
@@ -1063,7 +1100,7 @@ struct App {
                     instance = manager->allocate_instance();
                 }
                 try {
-                    auto slot = make_slot(instance, spawn->request.frame);
+                    auto slot = make_slot(instance, spawn->request.frame, spawn->request.start);
                     slot->battery = spawn->request.battery;
                     slot->sim_speedup = spawn->request.sim_speedup;
                     if (spawn->request.launch_process) {

@@ -8,6 +8,7 @@ Usage: app_smoke.py <path-to-skysim>   (instances 91..95, 97, 98 / ports 189xx: 
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import socket
@@ -323,6 +324,63 @@ def case_quadplane(tmp: str) -> None:
         check(stop(proc) == 0, "quadplane clean shutdown")
 
 
+def case_start_point() -> None:
+    """POST /vehicles start_north_m / start_east_m (TASK-2750): the body, its home and its dock
+    marker start at the asked point, clear of who already stands there; without them, the line."""
+    port = 18656
+    lat0, lon0 = 42.0, 24.0
+    proc = subprocess.Popen([SIM, "--vehicles", "0", "--base-instance", "91", "--time-mode", "interactive",
+                             "--api-port", str(port), "--spawn-home", f"{lat0},{lon0},0,0"])
+    time.sleep(1)
+    count = 0
+
+    def spawn_at(body: bytes, north: float, east: float, what: str) -> dict:
+        nonlocal count
+        vehicle = api(port, "POST", "/vehicles", body)
+        count += 1
+        pos = next(v["pos_ned"] for v in listed(port, count) if v["id"] == vehicle["id"])
+        check(abs(pos[0] - north) < 0.05 and abs(pos[1] - east) < 0.05, f"{what}: body ({pos})")
+        dock = api(port, "GET", f"/instances/{vehicle['instance']}/camera/dock")
+        for key in ("pose", "home"):
+            at = dock[key]
+            check(abs(at["north_m"] - north) < 1e-6 and abs(at["east_m"] - east) < 1e-6,
+                  f"{what}: dock {key} ({at})")
+        return vehicle
+
+    try:
+        spawn_at(b"{}", 0.0, 0.0, "no start point, slot 0")
+        spawn_at(b'{"start_north_m":null,"start_east_m":null}', 0.0, 5.0, "null start point, slot 1")
+        pad = b'{"start_north_m":-122.0,"start_east_m":40.5}'
+        vehicle = spawn_at(pad, -122.0, 40.5, "start point")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/vehicles/{vehicle['id']}/still.jpg?w=320&h=240",
+                                    timeout=30) as resp:
+            lat, lon = (float(resp.headers.get(f"X-Skysim-{k}", "0")) for k in ("Lat", "Lon"))
+        deg_per_m = 89.83204953368922e-7  # ArduPilot's sphere (core/geo.h)
+        north = (lat - lat0) / deg_per_m
+        east = (lon - lon0) / deg_per_m * math.cos(math.radians((lat + lat0) / 2))
+        check(math.hypot(north + 122.0, east - 40.5) < 0.05, f"still geotag at the start point ({north}, {east})")
+        # Taken: the next one stands --spacing (5 m) further east, past the line's own two as well.
+        spawn_at(pad, -122.0, 45.5, "taken start point")
+        spawn_at(b'{"start_north_m":0,"start_east_m":0}', 0.0, 10.0, "start point on the line")
+        # This one stands on slot 6 (30 m along the line): the line spawn that gets the slot steps past it.
+        spawn_at(b'{"start_north_m":0,"start_east_m":30}', 0.0, 30.0, "start point on a later slot")
+        spawn_at(b"{}", 0.0, 35.0, "line spawn whose slot is taken")
+        # The far corner still has ground under it, and none to give past it.
+        corner = b'{"start_north_m":-1900,"start_east_m":1900}'
+        vehicle = spawn_at(corner, -1900.0, 1900.0, "corner of the range")
+        time.sleep(1)
+        down = next(v["pos_ned"][2] for v in listed(port, count) if v["id"] == vehicle["id"])
+        check(-0.1 < down < 0.0, f"corner of the range is on the ground ({down})")
+        try:
+            api(port, "POST", "/vehicles", corner)
+            check(False, "no clear ground left refused")
+        except urllib.error.HTTPError as err:
+            check(err.code == 503, f"no clear ground left refused ({err.code})")
+        check(len(api(port, "GET", "/vehicles")) == count, "a refused start spawns nothing")
+    finally:
+        check(stop(proc) == 0, "start point clean shutdown")
+
+
 def case_strict_abort() -> None:
     proc = subprocess.Popen([SIM, "--vehicles", "2", "--base-instance", "94",
                              "--strict-timeout", "1"],
@@ -366,6 +424,7 @@ def main() -> int:
     case_canned()
     case_physics_udp()
     case_rest()
+    case_start_point()
     case_strict_abort()
     case_bad_args()
     if FAILURES:
