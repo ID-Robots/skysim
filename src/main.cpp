@@ -1009,7 +1009,7 @@ struct App {
         return 0;
     }
 
-    // Stand a body at an asked start point (TASK-2750), stepped along the spawn line's --spacing until
+    // Stand a body at a start point (TASK-2750), stepped along the spawn line's --spacing until
     // it is clear of every vehicle: centres further apart than the two half diagonals cannot touch at
     // any attitude. Throws when no step within the range is clear; the bound ends a --spacing of 0.
     void place_at(skysim::core::VehicleBodyParams &bp, const skysim::core::NorthEast &start) const {
@@ -1033,7 +1033,7 @@ struct App {
                 return;
             }
         }
-        throw std::runtime_error("no clear ground at the asked start point");
+        throw std::runtime_error("no clear ground at the start point");
     }
 
     std::unique_ptr<VehicleSlot> make_slot(int instance, const std::string &frame,
@@ -1041,11 +1041,16 @@ struct App {
         auto slot = std::make_unique<VehicleSlot>(instance);
         slot->vehicle_id = next_vehicle_id++;
         set_frame(*slot, frame, ground_amsl_m);
-        // Spawn on a 5 m east-spaced line by instance offset (deterministic, collision-free), unless
-        // the request names a point.
-        auto bp = body_params(*slot, opt.spacing_m * (instance - opt.base_instance));
+        // Spawn on a 5 m east-spaced line by instance offset (deterministic), unless the request names a
+        // point. A vehicle given a point may stand on the line, so a line spawn steps clear as well; not
+        // past the range (a long fleet) or with a --spacing of 0, which has nowhere to step.
+        const double line_east = opt.spacing_m * (instance - opt.base_instance);
+        auto bp = body_params(*slot, line_east);
         if (start) {
             place_at(bp, *start);
+        } else if (opt.spacing_m != 0.0 &&
+                   std::fabs(line_east) <= skysim::vehicle::SpawnRequest::kMaxStartOffsetM) {
+            place_at(bp, {0.0, line_east});
         }
         slot->body_id = world->add_vehicle(bp);
         slot->home_ned = bp.start_pos_ned;

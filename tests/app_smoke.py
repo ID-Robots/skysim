@@ -362,6 +362,9 @@ def case_start_point() -> None:
         # Taken: the next one stands --spacing (5 m) further east, past the line's own two as well.
         spawn_at(pad, -122.0, 45.5, "taken start point")
         spawn_at(b'{"start_north_m":0,"start_east_m":0}', 0.0, 10.0, "start point on the line")
+        # This one stands on slot 6 (30 m along the line): the line spawn that gets the slot steps past it.
+        spawn_at(b'{"start_north_m":0,"start_east_m":30}', 0.0, 30.0, "start point on a later slot")
+        spawn_at(b"{}", 0.0, 35.0, "line spawn whose slot is taken")
         # The far corner still has ground under it, and none to give past it.
         corner = b'{"start_north_m":-1900,"start_east_m":1900}'
         vehicle = spawn_at(corner, -1900.0, 1900.0, "corner of the range")
