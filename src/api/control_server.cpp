@@ -1095,6 +1095,27 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
             reply_error(res, 400, "invalid JSON: " + parse_error);
             return;
         }
+        // Where it starts (TASK-2750), read the same way: both numbers, or neither for the spawn line.
+        // Half a point, or one outside the world's ground, spawns nothing.
+        const bool is_object = doc && doc->is_object();
+        const radio::json::Value *north = is_object ? field(*doc, "start_north_m") : nullptr;
+        const radio::json::Value *east = is_object ? field(*doc, "start_east_m") : nullptr;
+        if (north != nullptr || east != nullptr) {
+            const auto usable = [](const radio::json::Value *v) {
+                return v != nullptr && v->is_number() &&
+                       std::fabs(v->number) <= vehicle::SpawnRequest::kMaxStartOffsetM;
+            };
+            if (!usable(north) || !usable(east)) {
+                reply_error(res, 400,
+                            "start_north_m and start_east_m must both be numbers between -1900 and 1900");
+                return;
+            }
+            cmd.request.start = core::NorthEast{north->number, east->number};
+        } else if (!doc && (req.body.find("start_north_m") != std::string::npos ||
+                            req.body.find("start_east_m") != std::string::npos)) {
+            reply_error(res, 400, "invalid JSON: " + parse_error);
+            return;
+        }
         if (cmd.request.launch_process && cmd.request.frame != vehicle::kFrameQuadX) {
             reply_error(res, 400,
                         "launch_process starts an arducopter: start a quadplane's arduplane yourself");

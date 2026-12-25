@@ -234,6 +234,32 @@ int main() {
             CHECK(r && r->status == 400);
         }
         CHECK(spawns.load() == framed);
+
+        // TASK-2750: where the vehicle starts. Both numbers or neither; null is absent.
+        for (const char *good : {R"({"start_north_m":-122.5,"start_east_m":40})",
+                                 R"({"start_north_m":1900,"start_east_m":-1900})",
+                                 R"({"start_north_m":null,"start_east_m":null})"}) {
+            auto r = client.Post("/vehicles", good, "application/json");
+            CHECK(r && r->status == 200);
+        }
+        // Half a point, one off the world's ground, or one that is not two finite numbers spawns
+        // nothing, and the answer names the fields.
+        const size_t placed = spawns.load();
+        for (const char *bad :
+             {R"({"start_north_m":5})", R"({"start_east_m":5})", R"({"start_north_m":5,"start_east_m":null})",
+              R"({"start_north_m":1900.1,"start_east_m":0})", R"({"start_north_m":0,"start_east_m":-1900.1})",
+              R"({"start_north_m":"5","start_east_m":5})", R"({"start_north_m":5,"start_east_m":true})"}) {
+            auto r = client.Post("/vehicles", bad, "application/json");
+            CHECK(r && r->status == 400 &&
+                  r->body.find("start_north_m and start_east_m") != std::string::npos);
+        }
+        for (const char *bad :
+             {R"({"start_north_m":1e400,"start_east_m":0})", R"({"start_north_m":NaN,"start_east_m":0})",
+              R"({"start_north_m":0,"start_east_m":Infinity})", R"({"start_east_m":5,})"}) {
+            auto r = client.Post("/vehicles", bad, "application/json");
+            CHECK(r && r->status == 400);
+        }
+        CHECK(spawns.load() == placed);
         auto listed = client.Get("/vehicles");
         CHECK(listed && listed->body.find(R"("frame":"quad_x")") != std::string::npos);
 

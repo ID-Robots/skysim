@@ -8,6 +8,8 @@
 #include <sys/types.h>
 #include <vector>
 
+#include "core/geo.h"
+
 namespace skysim::vehicle {
 
 // The pack a vehicle carries, as the discharge model sees it.
@@ -50,6 +52,11 @@ struct SpawnRequest {
     static constexpr double kMinSimSpeedup = 1.0;
     static constexpr double kMaxSimSpeedup = 100.0;
     double sim_speedup = 1.0;
+    // Where the body starts, metres from the world origin (TASK-2750); empty: the spawn line. The
+    // ground is a 4 km slab about the origin (World::add_ground_plane) and a body past its edge falls
+    // for ever: this keeps 100 m of it around every start, for the dock pad and a landing's drift.
+    static constexpr double kMaxStartOffsetM = 1900.0;
+    std::optional<core::NorthEast> start;
 };
 
 struct SpawnResult {
