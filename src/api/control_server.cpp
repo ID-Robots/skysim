@@ -573,6 +573,27 @@ const radio::json::Value *field(const radio::json::Value &obj, const char *name)
     return v != nullptr && !v->is_null() ? v : nullptr;
 }
 
+// Whether a body that would not parse still says `name`, however its letters are written: JSON may
+// spell any of them as a \uXXXX escape.
+bool mentions(const std::string &body, const char *name) {
+    std::string plain;
+    for (size_t i = 0; i < body.size(); ++i) {
+        if (body[i] == '\\' && i + 1 < body.size()) {
+            const char *hex = body.data() + i + 2;
+            unsigned code = 0;
+            if (body[i + 1] == 'u' && i + 6 <= body.size() &&
+                std::from_chars(hex, hex + 4, code, 16).ptr == hex + 4 && code < 0x80) {
+                plain += static_cast<char>(code);
+                i += 5;
+                continue;
+            }
+            plain += body[i++]; // any other escape stays as it is, both characters
+        }
+        plain += body[i];
+    }
+    return plain.find(name) != std::string::npos;
+}
+
 // The same three spawn fields out of a decoded JSON object, from its top level alone. The flat
 // scans above find the first "instance" (or "launch_process", or battery member) anywhere in the
 // body, so one inside "camera" — a mode's own members — would be read for the vehicle's, and the
@@ -1111,8 +1132,7 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
                 return;
             }
             cmd.request.start = core::NorthEast{north->number, east->number};
-        } else if (!doc && (req.body.find("start_north_m") != std::string::npos ||
-                            req.body.find("start_east_m") != std::string::npos)) {
+        } else if (!doc && (mentions(req.body, "start_north_m") || mentions(req.body, "start_east_m"))) {
             reply_error(res, 400, "invalid JSON: " + parse_error);
             return;
         }

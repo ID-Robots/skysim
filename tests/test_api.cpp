@@ -255,7 +255,10 @@ int main() {
         }
         for (const char *bad :
              {R"({"start_north_m":1e400,"start_east_m":0})", R"({"start_north_m":NaN,"start_east_m":0})",
-              R"({"start_north_m":0,"start_east_m":Infinity})", R"({"start_east_m":5,})"}) {
+              R"({"start_north_m":0,"start_east_m":Infinity})", R"({"start_east_m":5,})",
+              // The same names written with escapes, in a body that does not parse.
+              R"({"start_north_\u006d":1e400})", R"({"start\u005Feast_m":1e400})",
+              R"({"start_north_\u006d":1e400,"start_\u0065ast_m":0})"}) {
             auto r = client.Post("/vehicles", bad, "application/json");
             CHECK(r && r->status == 400);
         }
