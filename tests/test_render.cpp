@@ -16,7 +16,6 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
-#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1149,6 +1148,15 @@ void test_view_that_fits_is_refined() {
     CHECK(!snug->deferred());
 }
 
+// Test data: a fixed sequence of well-mixed 32-bit numbers, the same on every machine.
+class Sequence {
+  public:
+    uint32_t operator()() { return skysim::render::hash32(++k_); }
+
+  private:
+    uint32_t k_{0};
+};
+
 // What resize_bilinear computed before TASK-4039: each value the sum of four source values, each
 // times both its weights.
 skysim::render::Image one_pass_resize(const skysim::render::Image &src, int width, int height) {
@@ -1248,7 +1256,7 @@ void test_resize() {
 
     // Byte for byte the picture of the one-pass sum it replaced (TASK-4039), up and down, whole and
     // odd ratios, one-pixel sides, and values at both ends.
-    std::mt19937 rng(4039);
+    Sequence rng;
     for (const auto &[sw, sh, dw, dh] :
          {std::array{640, 360, 1920, 1080}, std::array{37, 23, 101, 59}, std::array{97, 61, 33, 20},
           std::array{64, 36, 64, 36}, std::array{1, 1, 7, 5}, std::array{5, 1, 13, 4}}) {
@@ -1272,7 +1280,7 @@ void test_rejects_change_nothing() {
     using skysim::core::Vec3;
     using skysim::core::World;
     using skysim::render::WorldTexture;
-    std::mt19937 rng(4039);
+    Sequence rng;
     const auto uniform = [&rng](double lo, double hi) { return lo + (hi - lo) * (rng() / 4294967296.0); };
     const Vec3 sun = skysim::render::sun_direction();
 
