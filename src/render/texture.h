@@ -42,7 +42,8 @@ struct SurfaceFrame {
     double e_min{0.0};
     double e_max{0.0};
 
-    // A roof that lies level: every point of it is a place on the map, like the ground's.
+    // A roof that lies level: every point of it is a place on the map, like the ground's. Always
+    // above the ground: a level face at it or under it (a basement's floor) is kUnderside.
     bool flat_roof() const { return kind == Kind::kRoof && z_top == z_bottom; }
 };
 

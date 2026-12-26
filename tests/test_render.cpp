@@ -656,11 +656,13 @@ void test_buried_mesh_prefetch() {
     struct Result {
         bool deferred;
         uint64_t built;
+        std::vector<int32_t> surface;
     };
     const auto draw = [&](const std::shared_ptr<const skysim::render::RasterScene> &scene) {
         GroundCache cache(scene, 64u << 20);
-        raster.render(*scene, camera, &pool, nullptr, true, nullptr, &cache);
-        return Result{cache.deferred(), cache.stats().tiles_built};
+        std::vector<int32_t> surface;
+        raster.render(*scene, camera, &pool, &surface, true, nullptr, &cache);
+        return Result{cache.deferred(), cache.stats().tiles_built, std::move(surface)};
     };
     const auto bare = draw(skysim::render::load_scene("", 1));
     const auto basement_scene = sheet(3.0); // 3 m below the ground plane
@@ -681,6 +683,9 @@ void test_buried_mesh_prefetch() {
         static_cast<unsigned long long>(flat.built), flat.deferred);
     CHECK(bare.deferred && bare.built > 0); // the case in point
     CHECK(basement.deferred);               // gathered as the bare ground's is
+    // Level as it is, the basement is no roof: the ground over it is what is drawn.
+    CHECK(!basement_scene->frame_of(0).flat_roof());
+    CHECK(basement.surface == bare.surface && basement.built == bare.built);
     CHECK(!roof.deferred);                  // a roof in front of the ground: nothing gathered for it
     CHECK(flat.deferred && flat.built > roof.built); // but a flat one is itself in the cache (TASK-4039)
 }
