@@ -184,9 +184,27 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
     // it) is hit at h / r_z along it. The footprint is Camera::footprint's for that plane, which
     // works out to (h / focal) * r_z^-1.5. The same numbers as the general path below to within
     // rounding; the stills, which have no cache, keep the general path exactly.
+    //
+    // A flat roof seen from above is the same with its own height in h's place (TASK-4039), and the
+    // cache keeps its colour as it does the ground's.
     const bool fast_ground = ground_cache != nullptr && eye[2] < 0.0;
-    const double height_m = -eye[2];
-    const double footprint_k = height_m / camera.focal_px();
+    struct Plane {
+        int32_t id;       // what the fill left in the pixel
+        int32_t cache_id; // the surface's name in the ground cache
+        double below_m;   // how far below the eye the level plane it lies in is; 0: in none
+        double footprint_k;
+    };
+    const auto plane_of = [&](int32_t id) -> Plane {
+        double below_m = -eye[2];
+        int32_t cache_id = kSurfaceGround;
+        if (id >= 0) {
+            const SurfaceFrame &f = scene.frame_of(static_cast<size_t>(id));
+            below_m = f.flat_roof() ? std::max(f.z_top - eye[2], 0.0) : 0.0;
+            cache_id = f.first_tri;
+        }
+        return {id, cache_id, below_m, below_m / camera.focal_px()};
+    };
+    const Plane ground_plane = plane_of(kSurfaceGround);
     const Vec3 &fwd = camera.forward();
     const Vec3 &right = camera.right();
     const Vec3 &down = camera.down();
@@ -194,12 +212,16 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
     const double step_x = 2.0 / cfg_.width * tan_x;
 
     const auto shade_band = [&](Band &band, GroundCache::Sampler *sampler) {
+        Plane plane = ground_plane;
         for (int y = band.y0; y < band.y1; ++y) {
             const double cy = ((y + 0.5) / cfg_.height * 2.0 - 1.0) * camera.tan_half_y();
             const double row[3] = {fwd[0] + down[0] * cy, fwd[1] + down[1] * cy, fwd[2] + down[2] * cy};
             for (int x = 0; x < cfg_.width; ++x) {
                 const size_t bi = static_cast<size_t>(y - band.y0) * cfg_.width + static_cast<size_t>(x);
-                if (fast_ground && sampler != nullptr && band.ids[bi] < 0) {
+                if (band.ids[bi] != plane.id) {
+                    plane = plane_of(band.ids[bi]);
+                }
+                if (fast_ground && sampler != nullptr && plane.below_m > 0.0) {
                     const double cx = (x + 0.5) * step_x - tan_x;
                     const double rx = row[0] + right[0] * cx;
                     const double ry = row[1] + right[1] * cx;
@@ -207,20 +229,20 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                     const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
                     if (rz > 1e-9 * rn) {
                         const double inv = 1.0 / rz;
-                        const double along = height_m * inv;
+                        const double along = plane.below_m * inv;
                         const double distance = along * rn;
                         if (distance <= kMaxGroundM) {
                             const double north = eye[0] + rx * along;
                             const double east = eye[1] + ry * along;
-                            const double footprint = std::min(footprint_k * inv * std::sqrt(inv), 1e3);
+                            const double footprint = std::min(plane.footprint_k * inv * std::sqrt(inv), 1e3);
                             double marker = 0.0;
                             const double covered =
-                                marker_view.empty()
+                                marker_view.empty() || plane.id >= 0 // a marker lies on the ground
                                     ? 0.0
                                     : marker_view.albedo(x, y, north, east, footprint, marker);
                             if (!(covered > 0.0)) {
                                 double colour[3];
-                                sampler->lit(north, east, footprint, colour);
+                                sampler->lit(north, east, footprint, colour, plane.cache_id);
                                 const double haze = haze_at(distance, cfg_.max_range_m, cfg_.haze_start);
                                 const size_t pi =
                                     (static_cast<size_t>(y) * cfg_.width + static_cast<size_t>(x)) * 3;
@@ -230,7 +252,7 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                                 }
                                 if (surface != nullptr) {
                                     (*surface)[static_cast<size_t>(y) * cfg_.width + static_cast<size_t>(x)] =
-                                        kSurfaceGround;
+                                        plane.id;
                                 }
                                 continue;
                             }
@@ -369,21 +391,23 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
     }
 
     // With a ground cache, three steps. Every band is filled first; then the ground tiles the frame
-    // reads are gathered from every 8th pixel each way — those no geometry above the ground and no
-    // dock marker covers, so a roof filling the picture costs no ground, and nor does the marker a vehicle on
-    // its dock looks down at (most of that first frame, and half of its cold cost) — and built
+    // reads are gathered from every 8th pixel each way — the ground's where no geometry above it and no
+    // dock marker covers it, so a roof filling the picture costs no ground (a flat one, its own tiles), and
+    // nor does the marker a vehicle on its dock looks down at (most of that first frame, and half of its
+    // cold cost) — and built
     // across the pool at once (GroundCache::prepare: left to the bands, the ones that reach a tile
     // another is building wait for it); then the bands are shaded. A tile only a pixel between the
     // samples needs is built by its band.
     std::vector<Band> filled(static_cast<size_t>(bands));
-    std::vector<std::vector<uint64_t>> required(static_cast<size_t>(bands));
-    std::vector<std::vector<uint64_t>> optional(static_cast<size_t>(bands));
+    std::vector<std::vector<GroundCache::Key>> required(static_cast<size_t>(bands));
+    std::vector<std::vector<GroundCache::Key>> optional(static_cast<size_t>(bands));
     constexpr int kStride = 8;
     each_band([&](int b) {
         Band &band = filled[static_cast<size_t>(b)];
         if (!make_band(b, band)) {
             return;
         }
+        Plane plane = ground_plane;
         for (int y = band.y0; y < band.y1; ++y) {
             if (y % kStride != kStride / 2) {
                 continue;
@@ -400,9 +424,14 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                 if (!(rz > 1e-9 * rn)) {
                     continue;
                 }
+                if (id != plane.id) {
+                    plane = plane_of(id);
+                }
                 const double inv = 1.0 / rz;
-                const double along = height_m * inv;
-                if (id >= 0) {
+                const bool roof = id >= 0 && plane.below_m > 0.0;
+                const Plane &read = roof ? plane : ground_plane;
+                const double along = read.below_m * inv;
+                if (id >= 0 && !roof) {
                     // Geometry in front: no ground read here. Unless the geometry is below the ground
                     // plane (a basement in a scanned tile): the plane wins there, as shade_band
                     // decides it — the same test, the ray here being along * |r| to the ground and t
@@ -426,18 +455,19 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                 }
                 const double north = eye[0] + rx * along;
                 const double east = eye[1] + ry * along;
-                const double footprint = std::min(footprint_k * inv * std::sqrt(inv), 1e3);
+                const double footprint = std::min(read.footprint_k * inv * std::sqrt(inv), 1e3);
                 double marker = 0.0;
-                if (!marker_view.empty() && marker_view.albedo(x, y, north, east, footprint, marker) > 0.0) {
+                if (!roof && !marker_view.empty() &&
+                    marker_view.albedo(x, y, north, east, footprint, marker) > 0.0) {
                     continue; // a dock marker's plate: drawn without the cache (shade_band)
                 }
                 GroundCache::tiles_for(north, east, footprint, required[static_cast<size_t>(b)],
-                                       optional[static_cast<size_t>(b)]);
+                                       optional[static_cast<size_t>(b)], read.cache_id);
             }
         }
     });
-    std::vector<uint64_t> all_required;
-    std::vector<uint64_t> all_optional;
+    std::vector<GroundCache::Key> all_required;
+    std::vector<GroundCache::Key> all_optional;
     for (int b = 0; b < bands; ++b) {
         all_required.insert(all_required.end(), required[static_cast<size_t>(b)].begin(),
                             required[static_cast<size_t>(b)].end());

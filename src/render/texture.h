@@ -26,6 +26,7 @@ namespace skysim::render {
 struct SurfaceFrame {
     enum class Kind : uint8_t { kWall, kRoof, kUnderside };
     Kind kind{Kind::kWall};
+    int32_t first_tri{0}; // the face's first triangle in the scene: one name for the whole face
     // Walls: horizontal unit tangent along the face (NED north, east), and the face's extent
     // along it in world metres (u = dot(p, tangent)).
     double tangent_n{1.0};
@@ -40,6 +41,9 @@ struct SurfaceFrame {
     double n_max{0.0};
     double e_min{0.0};
     double e_max{0.0};
+
+    // A roof that lies level: every point of it is a place on the map, like the ground's.
+    bool flat_roof() const { return kind == Kind::kRoof && z_top == z_bottom; }
 };
 
 // Per-pixel facts the building texture needs beyond the world position.

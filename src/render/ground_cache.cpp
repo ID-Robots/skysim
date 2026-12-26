@@ -60,21 +60,22 @@ struct GroundCache::Tile {
 GroundCache::GroundCache(std::shared_ptr<const RasterScene> scene, size_t budget_bytes)
     : scene_(std::move(scene)), budget_bytes_(budget_bytes) {}
 
-uint64_t GroundCache::key_of(int level, int64_t ti, int64_t tj) {
+GroundCache::Key GroundCache::key_of(int level, int64_t ti, int64_t tj, int32_t surface) {
     constexpr uint64_t kMask = (uint64_t{1} << 29) - 1;
-    return (static_cast<uint64_t>(level - kMinLevel) << 58) | ((static_cast<uint64_t>(ti) & kMask) << 29) |
-           (static_cast<uint64_t>(tj) & kMask);
+    return {(static_cast<uint64_t>(level - kMinLevel) << 58) | ((static_cast<uint64_t>(ti) & kMask) << 29) |
+                (static_cast<uint64_t>(tj) & kMask),
+            surface};
 }
 
-void GroundCache::unkey(uint64_t key, int &level, int64_t &ti, int64_t &tj) {
+void GroundCache::unkey(uint64_t at, int &level, int64_t &ti, int64_t &tj) {
     constexpr uint64_t kMask = (uint64_t{1} << 29) - 1;
-    level = static_cast<int>(key >> 58) + kMinLevel;
+    level = static_cast<int>(at >> 58) + kMinLevel;
     // Sign-extend the 29-bit indices.
     const auto extend = [](uint64_t v) {
         return static_cast<int64_t>(v & (uint64_t{1} << 28) ? v | ~kMask : v);
     };
-    ti = extend((key >> 29) & kMask);
-    tj = extend(key & kMask);
+    ti = extend((at >> 29) & kMask);
+    tj = extend(at & kMask);
 }
 
 void GroundCache::level_of(double footprint_m, int &level, double &blend) {
@@ -108,16 +109,28 @@ void GroundCache::level_of(double footprint_m, int &level, double &blend) {
     blend = std::clamp(x * (1.43854793 + x * (-0.67808946 + x * (0.32364631 + x * -0.08429466))), 0.0, 1.0);
 }
 
-void GroundCache::build(Tile &tile, int level, int64_t ti, int64_t tj) const {
+void GroundCache::build(Tile &tile, int level, int64_t ti, int64_t tj, int32_t surface) const {
     const double s = std::ldexp(1.0, level);
-    for (int li = 0; li < kTile; ++li) {
+    double z = 0.0;
+    int64_t i0 = 0, i1 = kTile - 1, j0 = 0, j1 = kTile - 1;
+    if (surface >= 0) {
+        // A roof's texels: those lit() reads from within its bounding box. A house is smaller than a
+        // tile of the coarse levels, and the rest of the tile is nobody's.
+        const SurfaceFrame &f = scene_->frame_of(static_cast<size_t>(surface));
+        const double inv = kInverseSize.v[level - kMinLevel];
+        z = f.z_top;
+        i0 = std::max(i0, floor_int(f.n_min * inv - 0.5) - ti * kTile);
+        i1 = std::min(i1, floor_int(f.n_max * inv - 0.5) + 1 - ti * kTile);
+        j0 = std::max(j0, floor_int(f.e_min * inv - 0.5) - tj * kTile);
+        j1 = std::min(j1, floor_int(f.e_max * inv - 0.5) + 1 - tj * kTile);
+    }
+    for (int64_t li = i0; li <= i1; ++li) {
         const double n = (static_cast<double>(ti * kTile + li) + 0.5) * s;
-        for (int lj = 0; lj < kTile; ++lj) {
+        for (int64_t lj = j0; lj <= j1; ++lj) {
             const double e = (static_cast<double>(tj * kTile + lj) + 0.5) * s;
             double c[3];
             // The colour WorldTexture and the light give a pixel exactly this texel's size there.
-            scene_->lit_colour(kSurfaceGround, core::Vec3{n, e, 0.0}, s, c,
-                               clear_.empty() ? nullptr : &clear_);
+            scene_->lit_colour(surface, core::Vec3{n, e, z}, s, c, clear_.empty() ? nullptr : &clear_);
             uint16_t *out =
                 &tile.rgb[(static_cast<size_t>(li) * kTile + static_cast<size_t>(lj)) * kChannels];
             for (int k = 0; k < 3; ++k) {
@@ -129,7 +142,7 @@ void GroundCache::build(Tile &tile, int level, int64_t ti, int64_t tj) const {
     }
 }
 
-const GroundCache::Tile *GroundCache::acquire(int level, int64_t ti, int64_t tj, uint64_t key,
+const GroundCache::Tile *GroundCache::acquire(int level, int64_t ti, int64_t tj, const Key &key,
                                               bool optional) {
     Shard &shard = shard_of(key);
     Tile *tile = nullptr;
@@ -168,7 +181,7 @@ const GroundCache::Tile *GroundCache::acquire(int level, int64_t ti, int64_t tj,
         if (state == 0) {
             uint8_t empty = 0;
             if (tile->state.compare_exchange_strong(empty, 1, std::memory_order_acq_rel)) {
-                fill(*tile, level, ti, tj);
+                fill(*tile, level, ti, tj, key.surface);
                 return tile;
             }
             continue;
@@ -177,9 +190,9 @@ const GroundCache::Tile *GroundCache::acquire(int level, int64_t ti, int64_t tj,
     }
 }
 
-void GroundCache::fill(Tile &tile, int level, int64_t ti, int64_t tj) {
+void GroundCache::fill(Tile &tile, int level, int64_t ti, int64_t tj, int32_t surface) {
     try {
-        build(tile, level, ti, tj);
+        build(tile, level, ti, tj, surface);
     } catch (...) {
         tile.state.store(0, std::memory_order_release);
         tile.state.notify_all();
@@ -202,11 +215,12 @@ bool GroundCache::optional_ok(const Tile &tile) const {
            tile.built_seq.load(std::memory_order_relaxed) <= sealed;
 }
 
-const GroundCache::Tile *GroundCache::Sampler::tile(int level, int64_t ti, int64_t tj, bool optional) {
-    const uint64_t key = key_of(level, ti, tj);
+const GroundCache::Tile *GroundCache::Sampler::tile(int level, int64_t ti, int64_t tj, int32_t surface,
+                                                    bool optional) {
+    const Key key = key_of(level, ti, tj, surface);
     // Fibonacci hashing: neighbouring tiles of both levels land in different slots (an xor of the
     // indices put a tile and its diagonal neighbour in one slot, and they evicted each other).
-    Entry &e = memo_[(key * 0x9E3779B97F4A7C15ULL) >> 60];
+    Entry &e = memo_[hash_of(key) >> 60];
     // A miss is remembered too (a null tile), so the pixels after it do not each go back to the
     // shard for a tile this frame will not build; a required lookup of it goes back and builds it.
     if (e.key != key || (e.tile == nullptr && !optional)) {
@@ -217,7 +231,8 @@ const GroundCache::Tile *GroundCache::Sampler::tile(int level, int64_t ti, int64
     return optional && e.tile != nullptr && !cache_.optional_ok(*e.tile) ? nullptr : e.tile;
 }
 
-bool GroundCache::Sampler::bilinear(int level, double north_m, double east_m, bool optional, double out[3]) {
+bool GroundCache::Sampler::bilinear(int level, double north_m, double east_m, int32_t surface, bool optional,
+                                    double out[3]) {
     if (!(std::isfinite(north_m) && std::isfinite(east_m))) {
         out[0] = out[1] = out[2] = 0.0; // nowhere: black, rather than an undefined tile index
         return true;
@@ -242,7 +257,7 @@ bool GroundCache::Sampler::bilinear(int level, double north_m, double east_m, bo
     const uint16_t *corners[4];
     if (li < kTile - 1 && lj < kTile - 1) {
         // All four in one tile: the common case.
-        const Tile *t = tile(level, i0 >> kShift, j0 >> kShift, optional);
+        const Tile *t = tile(level, i0 >> kShift, j0 >> kShift, surface, optional);
         if (t == nullptr) {
             return false;
         }
@@ -256,7 +271,7 @@ bool GroundCache::Sampler::bilinear(int level, double north_m, double east_m, bo
         for (int k = 0; k < 4; ++k) {
             const int64_t i = i0 + (k >> 1);
             const int64_t j = j0 + (k & 1);
-            const Tile *t = tile(level, i >> kShift, j >> kShift, optional);
+            const Tile *t = tile(level, i >> kShift, j >> kShift, surface, optional);
             if (t == nullptr) {
                 return false;
             }
@@ -289,25 +304,33 @@ bool GroundCache::Sampler::bilinear(int level, double north_m, double east_m, bo
     return true;
 }
 
-void GroundCache::Sampler::lit(double north_m, double east_m, double footprint_m, double out[3]) {
+void GroundCache::Sampler::lit(double north_m, double east_m, double footprint_m, double out[3],
+                               int32_t surface) {
+    if (surface >= 0) {
+        // On the roof, not a rounding error off it: build() fills no texel further out.
+        const SurfaceFrame &f = cache_.scene_->frame_of(static_cast<size_t>(surface));
+        north_m = std::clamp(north_m, f.n_min, f.n_max);
+        east_m = std::clamp(east_m, f.e_min, f.e_max);
+    }
     int level = 0;
     double blend = 0.0;
     level_of(footprint_m, level, blend);
     constexpr double kSkip = 1.0 / 256.0; // a level weighted less than this would not change a byte
     if (blend <= kSkip) {
-        bilinear(level, north_m, east_m, false, out);
+        bilinear(level, north_m, east_m, surface, false, out);
         return;
     }
     if (blend >= 1.0 - kSkip) {
-        bilinear(level + 1, north_m, east_m, false, out);
+        bilinear(level + 1, north_m, east_m, surface, false, out);
         return;
     }
     // The heavier level always; the lighter one when it is there (or the budget builds it).
     const bool fine_heavier = blend < 0.5;
     double fine[3];
     double coarse[3];
-    bilinear(fine_heavier ? level : level + 1, north_m, east_m, false, fine_heavier ? fine : coarse);
-    if (!bilinear(fine_heavier ? level + 1 : level, north_m, east_m, true, fine_heavier ? coarse : fine)) {
+    bilinear(fine_heavier ? level : level + 1, north_m, east_m, surface, false, fine_heavier ? fine : coarse);
+    if (!bilinear(fine_heavier ? level + 1 : level, north_m, east_m, surface, true,
+                  fine_heavier ? coarse : fine)) {
         const double *only = fine_heavier ? fine : coarse;
         for (int c = 0; c < 3; ++c) {
             out[c] = only[c];
@@ -319,8 +342,8 @@ void GroundCache::Sampler::lit(double north_m, double east_m, double footprint_m
     }
 }
 
-void GroundCache::tiles_for(double north_m, double east_m, double footprint_m,
-                            std::vector<uint64_t> &required, std::vector<uint64_t> &optional) {
+void GroundCache::tiles_for(double north_m, double east_m, double footprint_m, std::vector<Key> &required,
+                            std::vector<Key> &optional, int32_t surface) {
     if (!(std::isfinite(north_m) && std::isfinite(east_m))) {
         return;
     }
@@ -328,14 +351,14 @@ void GroundCache::tiles_for(double north_m, double east_m, double footprint_m,
     double blend = 0.0;
     level_of(footprint_m, level, blend);
     constexpr double kSkip = 1.0 / 256.0; // as Sampler::lit decides
-    const auto add = [&](int lv, std::vector<uint64_t> &out) {
+    const auto add = [&](int lv, std::vector<Key> &out) {
         const double inv = kInverseSize.v[lv - kMinLevel];
         const int64_t i0 = floor_int(std::clamp(north_m, -kMaxCoordM, kMaxCoordM) * inv - 0.5);
         const int64_t j0 = floor_int(std::clamp(east_m, -kMaxCoordM, kMaxCoordM) * inv - 0.5);
         // The bilinear footprint's corners: one tile, or its neighbours across a tile edge.
         for (int64_t i = i0 >> 5; i <= (i0 + 1) >> 5; ++i) {
             for (int64_t j = j0 >> 5; j <= (j0 + 1) >> 5; ++j) {
-                out.push_back(key_of(lv, i, j));
+                out.push_back(key_of(lv, i, j, surface));
             }
         }
     };
@@ -349,9 +372,9 @@ void GroundCache::tiles_for(double north_m, double east_m, double footprint_m,
     }
 }
 
-void GroundCache::prepare(std::vector<uint64_t> &required, std::vector<uint64_t> &optional,
-                          core::ThreadPool *pool, bool caller_runs) {
-    const auto unique = [](std::vector<uint64_t> &v) {
+void GroundCache::prepare(std::vector<Key> &required, std::vector<Key> &optional, core::ThreadPool *pool,
+                          bool caller_runs) {
+    const auto unique = [](std::vector<Key> &v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
     };
@@ -360,10 +383,10 @@ void GroundCache::prepare(std::vector<uint64_t> &required, std::vector<uint64_t>
     // The tiles to build now: present-and-ready ones are left alone; missing ones are made here
     // (an optional one while the frame's budget lasts), so the workers below only fill them. The
     // required ones it builds come out of that budget first: a cold frame builds what it must.
-    std::vector<std::pair<uint64_t, Tile *>> todo;
+    std::vector<std::pair<Key, Tile *>> todo;
     const uint32_t frame = frame_.load(std::memory_order_relaxed);
-    const auto take = [&](const std::vector<uint64_t> &keys, bool opt) {
-        for (const uint64_t key : keys) {
+    const auto take = [&](const std::vector<Key> &keys, bool opt) {
+        for (const Key &key : keys) {
             Shard &shard = shard_of(key);
             std::lock_guard<std::mutex> lock(shard.mutex);
             auto it = shard.tiles.find(key);
@@ -402,8 +425,8 @@ void GroundCache::prepare(std::vector<uint64_t> &required, std::vector<uint64_t>
             int level = 0;
             int64_t ti = 0;
             int64_t tj = 0;
-            unkey(todo[k].first, level, ti, tj);
-            fill(tile, level, ti, tj);
+            unkey(todo[k].first.at, level, ti, tj);
+            fill(tile, level, ti, tj, todo[k].first.surface);
         }
     };
     if (pool != nullptr && (todo.size() > 1 || !caller_runs)) {
@@ -457,7 +480,7 @@ void GroundCache::evict() {
     if (count * kTileBytes <= budget_bytes_) {
         return;
     }
-    std::vector<std::pair<uint32_t, uint64_t>> aged; // (frames since last used, key)
+    std::vector<std::pair<uint32_t, Key>> aged; // (frames since last used, key)
     aged.reserve(count);
     for (Shard &shard : shards_) {
         std::lock_guard<std::mutex> lock(shard.mutex);

@@ -234,6 +234,7 @@ void RasterScene::build_identity() {
         if (frame_of_root[root] == std::numeric_limits<uint32_t>::max()) {
             frame_of_root[root] = static_cast<uint32_t>(frames_.size());
             SurfaceFrame f;
+            f.first_tri = static_cast<int32_t>(i);
             const Vec3 &nr = normals_[root];
             const double horiz = std::hypot(nr[0], nr[1]);
             f.kind = std::fabs(nr[2]) > 0.7 ? SurfaceFrame::Kind::kRoof : SurfaceFrame::Kind::kWall;

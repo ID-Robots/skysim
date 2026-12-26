@@ -170,6 +170,38 @@ void test_ground_cache(const std::filesystem::path &tiles) {
     }
     CHECK(max_err < 2e-4);
 
+    // So is a flat roof's (TASK-4039), at its own height: the building's, 30 m up, not the ground
+    // under it. Off its edge it is the edge's: a roof has no texels further out.
+    {
+        const int roof = scene->find_triangle({50.0, 3.0, -30.0});
+        CHECK(roof >= 0 && scene->frame_of(static_cast<size_t>(std::max(roof, 0))).flat_roof());
+        const auto &frame = scene->frame_of(static_cast<size_t>(std::max(roof, 0)));
+        double roof_err = 0.0;
+        double from_ground = 0.0;
+        for (int k = 0; k < 200; ++k) {
+            const double size = std::ldexp(1.0, -8 + k % 8);
+            const double n = (std::floor((31.0 + 0.19 * k) / size) + 0.5) * size;
+            const double e = (std::floor((-19.0 + 0.19 * k) / size) + 0.5) * size;
+            double cached[3];
+            double direct[3];
+            double ground[3];
+            sampler.lit(n, e, size, cached, frame.first_tri);
+            scene->lit_colour(roof, {n, e, -30.0}, size, direct);
+            sampler.lit(n, e, size, ground);
+            for (int c = 0; c < 3; ++c) {
+                roof_err = std::max(roof_err, std::fabs(cached[c] - direct[c]));
+                from_ground = std::max(from_ground, std::fabs(cached[c] - ground[c]));
+            }
+        }
+        CHECK(roof_err < 2e-4);
+        CHECK(from_ground > 0.1);
+        double edge[3];
+        double off[3];
+        sampler.lit(70.0, 20.0, 0.1, edge, frame.first_tri);
+        sampler.lit(95.0, 44.0, 0.1, off, frame.first_tri);
+        CHECK(std::equal(edge, edge + 3, off));
+    }
+
     // Across a frame's worth of points and footprints the colour is the direct one, softened a
     // little: the mean error is a fraction of a byte, and a byte is 1/255.
     double sum = 0.0;
@@ -284,8 +316,8 @@ void test_ground_cache(const std::filesystem::path &tiles) {
     {
         GroundCache pre(scene, 0);
         pre.begin_frame(1 << 30);
-        std::vector<uint64_t> required;
-        std::vector<uint64_t> optional;
+        std::vector<GroundCache::Key> required;
+        std::vector<GroundCache::Key> optional;
         const auto point = [](int k, double &n, double &e, double &fp) {
             n = -3.0 + k * 0.05;
             e = -7.0 + k * 0.031;
@@ -324,19 +356,19 @@ void test_ground_cache(const std::filesystem::path &tiles) {
     // does, and camera.jpg's first request gave up on it (a 404 in a Debug build). What a frame put
     // off it says (deferred()); the frames after build it a budget at a time until nothing is.
     {
-        std::vector<uint64_t> required;
-        std::vector<uint64_t> optional;
+        std::vector<GroundCache::Key> required;
+        std::vector<GroundCache::Key> optional;
         for (int k = 0; k < 4000; ++k) { // a frame's spread of points and footprints: both levels
             GroundCache::tiles_for(-40.0 + 0.137 * k, 25.0 - 0.0655 * k, 0.004 * std::pow(1.0009, k),
                                    required, optional);
         }
-        std::vector<uint64_t> must = required;
+        std::vector<GroundCache::Key> must = required;
         std::sort(must.begin(), must.end());
         must.erase(std::unique(must.begin(), must.end()), must.end());
-        std::vector<uint64_t> extra = optional;
+        std::vector<GroundCache::Key> extra = optional;
         std::sort(extra.begin(), extra.end());
         extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
-        std::vector<uint64_t> only_optional;
+        std::vector<GroundCache::Key> only_optional;
         std::set_difference(extra.begin(), extra.end(), must.begin(), must.end(),
                             std::back_inserter(only_optional));
         const size_t r = must.size();
@@ -347,8 +379,8 @@ void test_ground_cache(const std::filesystem::path &tiles) {
 
         GroundCache cold(scene, 0);
         cold.begin_frame(budget);
-        std::vector<uint64_t> req = required;
-        std::vector<uint64_t> opt = optional;
+        std::vector<GroundCache::Key> req = required;
+        std::vector<GroundCache::Key> opt = optional;
         cold.prepare(req, opt, nullptr);
         CHECK(cold.stats().tiles_built == r + kSpare); // all it must, the budget's spare and no more
         CHECK(cold.deferred());
@@ -608,13 +640,14 @@ void test_buried_mesh_prefetch() {
     const skysim::render::Camera camera(cc, position, level);
     const skysim::render::Rasterizer raster(cc);
     skysim::core::ThreadPool pool(2);
-    const auto sheet = [](double z) { // a square sheet 6 km across at NED depth z, in view
+    // A square sheet 6 km across at NED depth z, in view; `slope` metres higher along its north edge.
+    const auto sheet = [](double z, double slope = 0.0) {
         std::vector<World::Triangle> tris(2);
         tris[0].a = {-3000.0, -3000.0, z};
-        tris[0].b = {3000.0, -3000.0, z};
-        tris[0].c = {3000.0, 3000.0, z};
+        tris[0].b = {3000.0, -3000.0, z - slope};
+        tris[0].c = {3000.0, 3000.0, z - slope};
         tris[1].a = {-3000.0, -3000.0, z};
-        tris[1].b = {3000.0, 3000.0, z};
+        tris[1].b = {3000.0, 3000.0, z - slope};
         tris[1].c = {-3000.0, 3000.0, z};
         auto scene = std::make_shared<skysim::render::RasterScene>();
         scene->build(std::move(tris));
@@ -633,17 +666,23 @@ void test_buried_mesh_prefetch() {
     const auto basement_scene = sheet(3.0); // 3 m below the ground plane
     CHECK(basement_scene->triangle_count() == 2);
     const auto basement = draw(basement_scene);
-    const auto roof_scene = sheet(-8.0); // 8 m above it, under the camera
-    CHECK(roof_scene->triangle_count() == 2);
+    const auto roof_scene = sheet(-8.0, 0.5); // 8 m above it, under the camera
+    CHECK(roof_scene->triangle_count() == 2 && !roof_scene->frame_of(0).flat_roof());
     const auto roof = draw(roof_scene);
+    const auto flat_scene = sheet(-8.0);
+    CHECK(flat_scene->frame_of(0).flat_roof());
+    const auto flat = draw(flat_scene);
     std::printf(
-        "test_render: prefetch: bare ground %llu tiles (deferred %d), basement %llu (%d), roof %llu (%d)\n",
+        "test_render: prefetch: bare ground %llu tiles (deferred %d), basement %llu (%d), roof %llu (%d), "
+        "flat roof %llu (%d)\n",
         static_cast<unsigned long long>(bare.built), bare.deferred,
         static_cast<unsigned long long>(basement.built), basement.deferred,
-        static_cast<unsigned long long>(roof.built), roof.deferred);
+        static_cast<unsigned long long>(roof.built), roof.deferred,
+        static_cast<unsigned long long>(flat.built), flat.deferred);
     CHECK(bare.deferred && bare.built > 0); // the case in point
     CHECK(basement.deferred);               // gathered as the bare ground's is
     CHECK(!roof.deferred);                  // a roof in front of the ground: nothing gathered for it
+    CHECK(flat.deferred && flat.built > roof.built); // but a flat one is itself in the cache (TASK-4039)
 }
 
 // What a patch can ask for is checked at the API's bounds, the sizes it implies included, and a draw

@@ -268,7 +268,7 @@ RTSP stream, or a `camera.jpg` within the last 3 s — so a camera nobody watche
 many vehicles there are, and a parked vehicle's frame is re-sent rather than redrawn.
 `SKYSIM_CAMERA_THREADS` is the number of threads drawing a frame (at background priority);
 by default it is the number of CPUs the container may use — its cgroup quota and affinity,
-not the host's core count — at most 4. The ground a camera sees is computed once per texel of a
+not the host's core count — at most 4. The ground and the flat roofs a camera sees are computed once per texel of a
 world-space cache shared by every vehicle (`SKYSIM_CAMERA_CACHE_MB`, default 512, `0` = off) and
 read back after that: a textured 1920x1080 frame looking down is about 140 ms of CPU warm and
 190 ms with its H.264 encode in a climbing flight (800-900 ms before TASK-2661), and a 640x360 one
