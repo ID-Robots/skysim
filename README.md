@@ -634,6 +634,11 @@ With a picture kept at 1920x1080 and drawn as `SKYSIM_CAMERA_DRAW_SIZE=640x360`,
 | 2 landing, 6 flying | 15 | 3.53 (all of them) | 104 | |
 | 1 landing, 3 flying, 4 parked | 15 | 3.0 | 107 | |
 
+Since then flat roofs are read from the same cache, and roof edges, shadow rays and the upscaling cost
+less (TASK-4039). On 2 vCPU and 4 GB, over a dense town where roofs fill the picture, one vehicle at
+1920x1080@15 flies at 15 fps on about 1.0 core drawn at 640x360 (1.6-2.0 before) and lands at about
+6 fps drawn at 1920x1080 (2.3-3.3 before).
+
 Per vehicle, then, in cores of this machine: **parked and read** 0.02 (at 2 fps); **flying, normal
 mode** 0.05 per fps (a 640x360 drawing, scaled, and a 1920x1080 H.264 encode of about 17 ms);
 **landing** 0.19 per fps (a 1920x1080 drawing, about 140 ms of CPU warm and up to 190 while it
