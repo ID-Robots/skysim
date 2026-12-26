@@ -6,6 +6,7 @@
 // that silently draws a blank frame, or draws the world upside down, still
 // produces a valid JPEG.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,6 +30,7 @@
 #include "render/render_service.h"
 #include "render/renderer.h"
 #include "render/resize.h"
+#include "render/shading.h"
 #include "terrain/cook.h"
 
 namespace {
@@ -1102,6 +1105,70 @@ void test_view_that_fits_is_refined() {
     CHECK(!snug->deferred());
 }
 
+// What resize_bilinear computed before TASK-4039: each value the sum of four source values, each
+// times both its weights.
+skysim::render::Image one_pass_resize(const skysim::render::Image &src, int width, int height) {
+    struct Tap {
+        int a, b;
+        uint32_t w;
+    };
+    const auto tap = [](int i, int from, int to) {
+        const double scale = static_cast<double>(from) / static_cast<double>(to);
+        const double x = std::clamp((i + 0.5) * scale - 0.5, 0.0, static_cast<double>(from - 1));
+        const int a = std::min(static_cast<int>(x), from - 1);
+        return Tap{a, std::min(a + 1, from - 1), static_cast<uint32_t>((x - a) * 256.0 + 0.5)};
+    };
+    skysim::render::Image out;
+    out.width = width;
+    out.height = height;
+    for (int y = 0; y < height; ++y) {
+        const Tap r = tap(y, src.height, height);
+        for (int x = 0; x < width; ++x) {
+            const Tap c = tap(x, src.width, width);
+            for (int k = 0; k < 3; ++k) {
+                const auto at = [&](int row, int col) -> uint32_t {
+                    return src.rgb[(static_cast<size_t>(row) * src.width + static_cast<size_t>(col)) * 3 +
+                                   static_cast<size_t>(k)];
+                };
+                const uint32_t v = (256 - c.w) * (256 - r.w) * at(r.a, c.a) +
+                                   c.w * (256 - r.w) * at(r.a, c.b) + (256 - c.w) * r.w * at(r.b, c.a) +
+                                   c.w * r.w * at(r.b, c.b);
+                out.rgb.push_back(static_cast<uint8_t>((v + 32768) >> 16));
+            }
+        }
+    }
+    return out;
+}
+
+// RasterScene's shadow ray against one triangle, as it was before TASK-4039 put rejects in front of
+// it: Moller-Trumbore, nothing at ground level, and nothing over a clearing.
+bool sun_ray_hits(const skysim::core::World::Triangle &t, const skysim::core::Vec3 &o,
+                  const skysim::core::Vec3 &d, const skysim::render::RasterScene::Clearings *clear) {
+    using skysim::core::Vec3;
+    const auto sub = [](const Vec3 &a, const Vec3 &b) { return Vec3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    const auto dot = [](const Vec3 &a, const Vec3 &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const auto cross = [](const Vec3 &a, const Vec3 &b) {
+        return Vec3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    if (-std::min({t.a[2], t.b[2], t.c[2]}) < 0.05) {
+        return false;
+    }
+    const Vec3 e1 = sub(t.b, t.a), e2 = sub(t.c, t.a), pv = cross(d, e2);
+    const double det = dot(e1, pv);
+    if (std::fabs(det) < 1e-12) {
+        return false;
+    }
+    const double inv = 1.0 / det;
+    const Vec3 tv = sub(o, t.a), qv = cross(tv, e1);
+    const double u = dot(tv, pv) * inv, v = dot(d, qv) * inv, along = dot(e2, qv) * inv;
+    if (u < 0.0 || u > 1.0 || v < 0.0 || u + v > 1.0 || !(along > 1e-3)) {
+        return false;
+    }
+    return clear == nullptr || std::none_of(clear->begin(), clear->end(), [&](const auto &c) {
+               return c.contains(o[0] + d[0] * along, o[1] + d[1] * along);
+           });
+}
+
 void test_resize() {
     using skysim::render::Image;
     // A 2x2 picture scaled to 4x4: the corners keep their colours, the middle is their blend, and
@@ -1134,6 +1201,178 @@ void test_resize() {
     const Image same = skysim::render::resize_bilinear(big, 64, 36);
     CHECK(same.rgb == big.rgb); // its own size: unchanged
     CHECK(skysim::render::resize_bilinear(Image{}, 10, 10).empty());
+
+    // Byte for byte the picture of the one-pass sum it replaced (TASK-4039), up and down, whole and
+    // odd ratios, one-pixel sides, and values at both ends.
+    std::mt19937 rng(4039);
+    for (const auto &[sw, sh, dw, dh] :
+         {std::array{640, 360, 1920, 1080}, std::array{37, 23, 101, 59}, std::array{97, 61, 33, 20},
+          std::array{64, 36, 64, 36}, std::array{1, 1, 7, 5}, std::array{5, 1, 13, 4}}) {
+        Image from;
+        from.width = sw;
+        from.height = sh;
+        from.rgb.resize(static_cast<size_t>(sw) * static_cast<size_t>(sh) * 3);
+        for (uint8_t &v : from.rgb) {
+            const uint32_t r = rng();
+            v = r % 4 == 0 ? 255 : (r % 4 == 1 ? 0 : static_cast<uint8_t>(r >> 8));
+        }
+        const Image want = one_pass_resize(from, dw, dh);
+        CHECK(skysim::render::resize_bilinear(from, dw, dh).rgb == want.rgb);
+        CHECK(skysim::render::resize_bilinear(from, dw, dh, &pool).rgb == want.rgb);
+    }
+}
+
+// The rejects of TASK-4039 turn away only what would have changed nothing: a shadow ray hits what it
+// hits when every triangle is tried, and a roof's edge is as far off, wherever that shows.
+void test_rejects_change_nothing() {
+    using skysim::core::Vec3;
+    using skysim::core::World;
+    using skysim::render::WorldTexture;
+    std::mt19937 rng(4039);
+    const auto uniform = [&rng](double lo, double hi) { return lo + (hi - lo) * (rng() / 4294967296.0); };
+    const Vec3 sun = skysim::render::sun_direction();
+
+    std::vector<World::Triangle> tris;
+    const auto add = [&tris](const Vec3 &a, const Vec3 &b, const Vec3 &c) {
+        World::Triangle t;
+        t.a = a;
+        t.b = b;
+        t.c = c;
+        t.is_ground = false;
+        tris.push_back(t);
+    };
+    const auto box = [&add](double n0, double n1, double e0, double e1, double height) {
+        const Vec3 low[4] = {{n0, e0, 0.0}, {n0, e1, 0.0}, {n1, e1, 0.0}, {n1, e0, 0.0}};
+        Vec3 top[4];
+        for (int k = 0; k < 4; ++k) {
+            top[k] = {low[k][0], low[k][1], -height};
+        }
+        for (int k = 0; k < 4; ++k) {
+            add(low[k], low[(k + 1) % 4], top[(k + 1) % 4]);
+            add(low[k], top[(k + 1) % 4], top[k]);
+        }
+        add(top[0], top[1], top[2]);
+        add(top[0], top[2], top[3]);
+    };
+    for (int k = 0; k < 40; ++k) { // houses, half of them of two parts under one roof
+        const double n = uniform(-60.0, 60.0), e = uniform(-60.0, 60.0);
+        const double wide = uniform(3.0, 12.0), deep = uniform(3.0, 12.0), height = uniform(2.5, 30.0);
+        box(n, n + wide, e, e + deep, height);
+        if (k % 2 == 0) {
+            box(n + wide, n + 2.0 * wide, e, e + deep, height);
+        }
+    }
+    const auto somewhere = [&uniform] {
+        return Vec3{uniform(-70.0, 70.0), uniform(-70.0, 70.0), uniform(-40.0, -0.5)};
+    };
+    const auto towards = [](const Vec3 &p, const Vec3 &d, double by) {
+        return Vec3{p[0] + d[0] * by, p[1] + d[1] * by, p[2] + d[2] * by};
+    };
+    for (int k = 0; k < 60; ++k) {
+        const Vec3 a = somewhere();
+        add(a, towards(a, somewhere(), 0.1), towards(a, somewhere(), 0.1)); // any which way
+        // Edge-on to the sun, to the last bit and nearly so, and a sliver.
+        const Vec3 along = towards(a, sun, uniform(0.5, 6.0));
+        add(a, along, towards(a, somewhere(), 0.1));
+        add(a, towards(along, somewhere(), k % 2 == 0 ? 1e-9 : 1e-6), towards(a, somewhere(), 0.1));
+        const Vec3 b = towards(a, somewhere(), 0.1);
+        add(a, b, {(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0 + 1e-7});
+    }
+    // Edge-on by hardly more than the hit test calls parallel, 20 m a side: where it puts a hit there
+    // is off by centimetres and more, and a ray that passes just beside one may "hit" it.
+    const double flat = std::hypot(sun[0], sun[1]);
+    const Vec3 across{-sun[1] / flat, sun[0] / flat, 0.0};
+    const Vec3 normal{sun[1] * across[2] - sun[2] * across[1], sun[2] * across[0] - sun[0] * across[2],
+                      sun[0] * across[1] - sun[1] * across[0]};
+    std::vector<Vec3> beside;
+    for (int k = 0; k < 300; ++k) {
+        const Vec3 a = somewhere();
+        add(a, towards(towards(a, sun, 20.0), normal, uniform(1e-13, 1e-12)), towards(a, across, 20.0));
+        for (int j = 0; j < 4; ++j) {
+            beside.push_back(towards(towards(a, across, uniform(-0.3, 0.0)), sun, uniform(0.0, a[2])));
+        }
+    }
+    skysim::render::RasterScene scene;
+    scene.build(tris);
+    const skysim::render::RasterScene::Clearings clear{{10.0, -5.0, 6.0}};
+
+    int shadowed = 0, sunlit = 0, wrong = 0;
+    const auto compare = [&](const Vec3 &p, int tri) {
+        for (const auto *c : {static_cast<const skysim::render::RasterScene::Clearings *>(nullptr), &clear}) {
+            bool hit = false;
+            for (size_t i = 0; i < scene.triangle_count() && !hit; ++i) {
+                hit = static_cast<int>(i) != tri && sun_ray_hits(scene.triangles()[i], p, sun, c);
+            }
+            wrong += scene.in_shadow(p, tri, c) != hit ? 1 : 0;
+            ++(hit ? shadowed : sunlit);
+        }
+    };
+    for (int k = 0; k < 1500; ++k) {
+        compare({uniform(-90.0, 90.0), uniform(-90.0, 90.0), 0.0}, -1); // the ground
+        compare(somewhere(), -1);                                       // the air
+        // On a triangle, and where the shadow of one of its corners falls: on the edge of it.
+        const size_t i = rng() % scene.triangle_count();
+        const auto &t = scene.triangles()[i];
+        const double u = uniform(0.0, 1.0), v = uniform(0.0, 1.0 - u);
+        compare({t.a[0] + (t.b[0] - t.a[0]) * u + (t.c[0] - t.a[0]) * v,
+                 t.a[1] + (t.b[1] - t.a[1]) * u + (t.c[1] - t.a[1]) * v,
+                 t.a[2] + (t.b[2] - t.a[2]) * u + (t.c[2] - t.a[2]) * v},
+                static_cast<int>(i));
+        compare(towards(t.b, sun, t.b[2] / -sun[2]), -1);
+    }
+    for (const Vec3 &p : beside) {
+        compare(p, -1);
+    }
+    std::printf("test_render: rejects: %d shadowed, %d sunlit, %d wrong\n", shadowed, sunlit, wrong);
+    CHECK(wrong == 0);
+    CHECK(shadowed > 1000 && sunlit > 1000);
+
+    // A roof's edge: the same distance to the last bit up to the reach asked for, and past it only
+    // ever something past it.
+    int near = 0, far = 0;
+    bool same = true;
+    for (int k = 0; k < 20000; ++k) {
+        const size_t i = rng() % scene.triangle_count();
+        if (scene.frame_of(i).kind != skysim::render::SurfaceFrame::Kind::kRoof) {
+            continue;
+        }
+        const auto &t = scene.triangles()[i];
+        const double u = uniform(0.0, 1.0), v = uniform(0.0, 1.0 - u);
+        const Vec3 p{t.a[0] + (t.b[0] - t.a[0]) * u + (t.c[0] - t.a[0]) * v,
+                     t.a[1] + (t.b[1] - t.a[1]) * u + (t.c[1] - t.a[1]) * v,
+                     t.a[2] + (t.b[2] - t.a[2]) * u + (t.c[2] - t.a[2]) * v};
+        const double exact = scene.edge_distance(i, p);
+        const double reach = scene.edge_distance(i, p, WorldTexture::kRoofEdgeReachM);
+        const bool shows = exact < WorldTexture::kRoofEdgeReachM;
+        same = same && (shows ? reach == exact : reach >= WorldTexture::kRoofEdgeReachM);
+        // The colour albedo() gives is the one the exact distance does.
+        double colour[3], want[3];
+        scene.albedo(static_cast<int>(i), p, 0.02, colour);
+        scene.texture().building(p, {scene.building_of(i), &scene.frame_of(i), exact}, 0.02, want);
+        same = same && std::equal(colour, colour + 3, want);
+        ++(shows ? near : far);
+    }
+    CHECK(same);
+    CHECK(near > 500 && far > 500);
+    // And a roof looks the same from that reach on, whatever its building.
+    skysim::render::BuildingPoint b;
+    skysim::render::SurfaceFrame frame;
+    frame.kind = skysim::render::SurfaceFrame::Kind::kRoof;
+    frame.n_max = frame.e_max = 40.0;
+    b.frame = &frame;
+    bool alike = true;
+    for (int k = 0; k < 2000; ++k) {
+        const Vec3 p{uniform(0.0, 40.0), uniform(0.0, 40.0), -10.0};
+        const double footprint = uniform(0.005, 0.5);
+        b.building = rng();
+        double at_reach[3], beyond[3];
+        b.edge_distance_m = WorldTexture::kRoofEdgeReachM;
+        scene.texture().building(p, b, footprint, at_reach);
+        b.edge_distance_m = 1e9;
+        scene.texture().building(p, b, footprint, beyond);
+        alike = alike && std::equal(at_reach, at_reach + 3, beyond);
+    }
+    CHECK(alike);
 }
 
 void test_camera_modes() {
@@ -1816,6 +2055,7 @@ int main() {
     test_ground_cache(dir);
     test_still_camera_settles();
     test_resize();
+    test_rejects_change_nothing();
     test_camera_modes();
     test_picture_size_change();
     test_stale_frame_dropped();

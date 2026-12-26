@@ -73,6 +73,11 @@ class WorldTexture {
     static constexpr double kKerbM = 0.25;
     static constexpr double kSidewalkM = 2.5;
 
+    // The furthest from a roof's outline that its edge still shows: the widest parapet (0.65 m)
+    // and the shadow line inside it (0.4 m), and a little over. building() draws the same roof for
+    // every BuildingPoint::edge_distance_m from here up.
+    static constexpr double kRoofEdgeReachM = 1.1;
+
   private:
     void cover(double n, double e, double fp, double out[3]) const;
     void asphalt(double n, double e, double dn_signed, double de_signed, double fp, double out[3]) const;

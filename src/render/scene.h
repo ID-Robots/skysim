@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -94,7 +95,10 @@ class RasterScene {
     // Distance from p to the nearest outline edge of its face. Roofs measure against every
     // outline edge of the whole face (a parapet must follow the roof's edge, not the edges of
     // whichever triangle of it p happens to be in); other faces through p's own triangle.
-    double edge_distance(size_t tri, const core::Vec3 &p) const;
+    // A caller to whom every distance past `within_m` is the same says so, and a roof edge that
+    // far off costs a comparison: the distance is exact below within_m, and at least that past it.
+    double edge_distance(size_t tri, const core::Vec3 &p,
+                         double within_m = std::numeric_limits<double>::infinity()) const;
 
     // Highest point of any building, metres above the ground plane.
     double max_height() const { return grid_.max_height; }
@@ -121,6 +125,15 @@ class RasterScene {
     size_t building_count_{0};
     WorldTexture texture_{1};
 
+    // What a sun ray must pass to hit a triangle: the box round the triangle's shadow on the plane
+    // z = 0, slid along the sun (a whole ray falls on one point of it, sun_foot()), a little over
+    // each way, and the triangle's top, metres above the ground. In floats, beside each other: a
+    // ray turned away here costs no Moller-Trumbore, and none it would hit is turned away.
+    struct SunBox {
+        float n0, n1, e0, e1, top;
+    };
+    SunBox sun_box(size_t tri) const;
+
     // Uniform 2D grid over the buildings' footprint, holding every triangle that can cast a
     // shadow, plus the tallest point in each cell so a shadow ray skips cells it passes over.
     struct Grid {
@@ -131,7 +144,11 @@ class RasterScene {
         int64_t cols{0}; // along east
         std::vector<uint32_t> start;
         std::vector<uint32_t> items;
+        std::vector<SunBox> sun; // per item
         std::vector<float> top;
+        // The same cells laid over sun_foot(): the tallest top among the triangles whose SunBox
+        // reaches into each. A ray that starts above it meets none of them, and most sunlit points do.
+        std::vector<float> sun_top;
         double max_height{0.0};
     } grid_;
 };
