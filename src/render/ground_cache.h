@@ -32,11 +32,16 @@
 // first 640x360 frame took 2.1 s in the Debug coverage build, past the 2 s camera.jpg waits).
 // A frame that left tiles of the lighter level unbuilt says so (deferred()), so a camera that
 // holds still draws again once they are there instead of re-sending the softer picture.
+//
+// Flat roofs are kept the same way (TASK-4039): over a town they fill most of a picture looking
+// down, and theirs is the texture with the most in it per pixel. Each roof has tiles of its own, on
+// the same grid over the world, at its own height. Walls and sloping roofs are computed per pixel.
 #include "core/thread_pool.h"
 #include "render/scene.h"
 
 #include <array>
 #include <atomic>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -63,6 +68,14 @@ class GroundCache {
 
     struct Tile;
 
+    // Which tile: its place on the world's grid (level, row and column, packed), and what it
+    // colours: kSurfaceGround, or a flat roof by its SurfaceFrame::first_tri.
+    struct Key {
+        uint64_t at{~uint64_t{0}};
+        int32_t surface{kSurfaceGround};
+        auto operator<=>(const Key &) const = default;
+    };
+
     // A render thread's lookup memo: the tiles it touched last, so a run of neighbouring pixels
     // costs no hashing. One per thread (per band); cheap to make. Valid within one frame: tiles
     // are only evicted between frames.
@@ -70,18 +83,21 @@ class GroundCache {
       public:
         explicit Sampler(GroundCache &cache) : cache_(cache) {}
         // The lit ground colour (albedo under sky and sun, shadows included; before haze) at
-        // (north, east) on the ground plane, for a pixel `footprint_m` across.
-        void lit(double north_m, double east_m, double footprint_m, double out[3]);
+        // (north, east) on the ground plane, for a pixel `footprint_m` across; or that of the flat
+        // roof `surface` (Key) there.
+        void lit(double north_m, double east_m, double footprint_m, double out[3],
+                 int32_t surface = kSurfaceGround);
 
       private:
         friend class GroundCache;
         // The tile, ready; null only when `optional` and it is not built and the frame's budget
         // for optional tiles is spent.
-        const Tile *tile(int level, int64_t ti, int64_t tj, bool optional);
+        const Tile *tile(int level, int64_t ti, int64_t tj, int32_t surface, bool optional);
         // False (out untouched) only when `optional` and a tile it needs is not available.
-        bool bilinear(int level, double north_m, double east_m, bool optional, double out[3]);
+        bool bilinear(int level, double north_m, double east_m, int32_t surface, bool optional,
+                      double out[3]);
         struct Entry {
-            uint64_t key{~uint64_t{0}};
+            Key key;
             const Tile *tile{nullptr};
         };
         GroundCache &cache_;
@@ -135,8 +151,8 @@ class GroundCache {
 
     // The tiles a pixel at (north, east) with footprint `footprint_m` reads: the heavier level's
     // (`required`) and the lighter one's (`optional`), as tile keys. For a frame to collect ahead.
-    static void tiles_for(double north_m, double east_m, double footprint_m, std::vector<uint64_t> &required,
-                          std::vector<uint64_t> &optional);
+    static void tiles_for(double north_m, double east_m, double footprint_m, std::vector<Key> &required,
+                          std::vector<Key> &optional, int32_t surface = kSurfaceGround);
     // Builds the tiles of `required`, and of `optional` as many as the frame's budget allows once
     // the required ones it builds are taken out of it, that are not built yet, spread over `pool`
     // (null: on the calling thread). A frame that collects
@@ -146,7 +162,7 @@ class GroundCache {
     // cold frame on little more than one core. Keys may repeat. Call between begin_frame() and
     // the drawing.
     // caller_runs = false keeps the calling thread out of the building (ThreadPool::parallel_for).
-    void prepare(std::vector<uint64_t> &required, std::vector<uint64_t> &optional, core::ThreadPool *pool,
+    void prepare(std::vector<Key> &required, std::vector<Key> &optional, core::ThreadPool *pool,
                  bool caller_runs = true);
 
     struct Stats {
@@ -163,19 +179,27 @@ class GroundCache {
 
   private:
     static constexpr size_t kShards = 64;
+    // Fibonacci hashing, the surface mixed in first: use the top bits.
+    static uint64_t hash_of(const Key &key) {
+        const auto surface = static_cast<uint64_t>(static_cast<int64_t>(key.surface) - kSurfaceGround);
+        return (key.at ^ (surface * 0xD6E8FEB86659FD93ULL)) * 0x9E3779B97F4A7C15ULL;
+    }
+    struct KeyHash {
+        size_t operator()(const Key &key) const { return static_cast<size_t>(hash_of(key) >> 8); }
+    };
     struct Shard {
         std::mutex mutex;
-        std::unordered_map<uint64_t, std::shared_ptr<Tile>> tiles;
+        std::unordered_map<Key, std::shared_ptr<Tile>, KeyHash> tiles;
     };
 
-    static uint64_t key_of(int level, int64_t ti, int64_t tj);
-    static void unkey(uint64_t key, int &level, int64_t &ti, int64_t &tj);
-    Shard &shard_of(uint64_t key) { return shards_[(key * 0x9E3779B97F4A7C15ULL) >> 58]; }
-    const Tile *acquire(int level, int64_t ti, int64_t tj, uint64_t key, bool optional);
-    void build(Tile &tile, int level, int64_t ti, int64_t tj) const;
+    static Key key_of(int level, int64_t ti, int64_t tj, int32_t surface);
+    static void unkey(uint64_t at, int &level, int64_t &ti, int64_t &tj);
+    Shard &shard_of(const Key &key) { return shards_[hash_of(key) >> 58]; }
+    const Tile *acquire(int level, int64_t ti, int64_t tj, const Key &key, bool optional);
+    void build(Tile &tile, int level, int64_t ti, int64_t tj, int32_t surface) const;
     // Builds a tile this thread claimed (state 1) and marks it ready; should building throw, it
     // goes back to empty, its waiters are woken, and the exception goes on.
-    void fill(Tile &tile, int level, int64_t ti, int64_t tj);
+    void fill(Tile &tile, int level, int64_t ti, int64_t tj, int32_t surface);
     // Whether an optional lookup may use `tile` (see seal()).
     bool optional_ok(const Tile &tile) const;
     static constexpr uint64_t kUnsealed = ~uint64_t{0};

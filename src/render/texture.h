@@ -26,6 +26,7 @@ namespace skysim::render {
 struct SurfaceFrame {
     enum class Kind : uint8_t { kWall, kRoof, kUnderside };
     Kind kind{Kind::kWall};
+    int32_t first_tri{0}; // the face's first triangle in the scene: one name for the whole face
     // Walls: horizontal unit tangent along the face (NED north, east), and the face's extent
     // along it in world metres (u = dot(p, tangent)).
     double tangent_n{1.0};
@@ -40,6 +41,10 @@ struct SurfaceFrame {
     double n_max{0.0};
     double e_min{0.0};
     double e_max{0.0};
+
+    // A roof that lies level: every point of it is a place on the map, like the ground's. Always
+    // above the ground: a level face at it or under it (a basement's floor) is kUnderside.
+    bool flat_roof() const { return kind == Kind::kRoof && z_top == z_bottom; }
 };
 
 // Per-pixel facts the building texture needs beyond the world position.
@@ -72,6 +77,11 @@ class WorldTexture {
     static constexpr double kRoadHalfWidthM = 5.5;
     static constexpr double kKerbM = 0.25;
     static constexpr double kSidewalkM = 2.5;
+
+    // The furthest from a roof's outline that its edge still shows: the widest parapet (0.65 m)
+    // and the shadow line inside it (0.4 m), and a little over. building() draws the same roof for
+    // every BuildingPoint::edge_distance_m from here up.
+    static constexpr double kRoofEdgeReachM = 1.1;
 
   private:
     void cover(double n, double e, double fp, double out[3]) const;

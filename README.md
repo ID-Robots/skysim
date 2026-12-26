@@ -268,7 +268,7 @@ RTSP stream, or a `camera.jpg` within the last 3 s — so a camera nobody watche
 many vehicles there are, and a parked vehicle's frame is re-sent rather than redrawn.
 `SKYSIM_CAMERA_THREADS` is the number of threads drawing a frame (at background priority);
 by default it is the number of CPUs the container may use — its cgroup quota and affinity,
-not the host's core count — at most 4. The ground a camera sees is computed once per texel of a
+not the host's core count — at most 4. The ground and the flat roofs a camera sees are computed once per texel of a
 world-space cache shared by every vehicle (`SKYSIM_CAMERA_CACHE_MB`, default 512, `0` = off) and
 read back after that: a textured 1920x1080 frame looking down is about 140 ms of CPU warm and
 190 ms with its H.264 encode in a climbing flight (800-900 ms before TASK-2661), and a 640x360 one
@@ -633,6 +633,11 @@ With a picture kept at 1920x1080 and drawn as `SKYSIM_CAMERA_DRAW_SIZE=640x360`,
 | 1 landing, 7 flying | 15 | 3.59 (all of them) | 72 | |
 | 2 landing, 6 flying | 15 | 3.53 (all of them) | 104 | |
 | 1 landing, 3 flying, 4 parked | 15 | 3.0 | 107 | |
+
+Since then flat roofs are read from the same cache, and roof edges, shadow rays and the upscaling cost
+less (TASK-4039). On 2 vCPU and 4 GB, over a dense town where roofs fill the picture, one vehicle at
+1920x1080@15 flies at 15 fps on about 1.0 core drawn at 640x360 (1.6-2.0 before) and lands at about
+6 fps drawn at 1920x1080 (2.3-3.3 before).
 
 Per vehicle, then, in cores of this machine: **parked and read** 0.02 (at 2 fps); **flying, normal
 mode** 0.05 per fps (a 640x360 drawing, scaled, and a 1920x1080 H.264 encode of about 17 ms);

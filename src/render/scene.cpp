@@ -68,6 +68,16 @@ struct VertexKeyHash {
     }
 };
 
+// Where the line from p along the sun meets the plane z = 0 (north, east): one point for every
+// point of a sun ray.
+std::array<double, 2> sun_foot(const Vec3 &p) {
+    const Vec3 s = sun_direction();
+    return {p[0] - p[2] * (s[0] / s[2]), p[1] - p[2] * (s[1] / s[2])};
+}
+
+// A shadow ray's own start is not a hit: it counts from this far along it, metres.
+constexpr double kShadowStartM = 1e-3;
+
 VertexKey quantise(const Vec3 &v) {
     return {std::llround(v[0] * 1000.0), std::llround(v[1] * 1000.0), std::llround(v[2] * 1000.0)};
 }
@@ -224,6 +234,7 @@ void RasterScene::build_identity() {
         if (frame_of_root[root] == std::numeric_limits<uint32_t>::max()) {
             frame_of_root[root] = static_cast<uint32_t>(frames_.size());
             SurfaceFrame f;
+            f.first_tri = static_cast<int32_t>(i);
             const Vec3 &nr = normals_[root];
             const double horiz = std::hypot(nr[0], nr[1]);
             f.kind = std::fabs(nr[2]) > 0.7 ? SurfaceFrame::Kind::kRoof : SurfaceFrame::Kind::kWall;
@@ -345,6 +356,7 @@ void RasterScene::build_grid() {
                 g.start[c + 1] += g.start[c];
             }
             g.items.resize(g.start[cells]);
+            g.sun.resize(g.start[cells]);
             cursor.assign(g.start.begin(), g.start.end() - 1);
         }
         for (const uint32_t i : casters) {
@@ -355,6 +367,7 @@ void RasterScene::build_grid() {
             range(std::min({t.a[1], t.b[1], t.c[1]}), std::max({t.a[1], t.b[1], t.c[1]}), g.origin_e, g.cols,
                   c0, c1);
             const auto top = static_cast<float>(-std::min({t.a[2], t.b[2], t.c[2]}));
+            const SunBox sun = sun_box(i);
             for (int64_t r = r0; r <= r1; ++r) {
                 for (int64_t c = c0; c <= c1; ++c) {
                     const auto cell = static_cast<size_t>(r * g.cols + c);
@@ -362,6 +375,7 @@ void RasterScene::build_grid() {
                         ++g.start[cell + 1];
                         g.top[cell] = std::max(g.top[cell], top);
                     } else {
+                        g.sun[cursor[cell]] = sun;
                         g.items[cursor[cell]++] = i;
                     }
                 }
@@ -369,7 +383,51 @@ void RasterScene::build_grid() {
             g.max_height = std::max(g.max_height, static_cast<double>(top));
         }
     }
+    g.sun_top.assign(cells, 0.0F);
+    for (const uint32_t i : casters) {
+        SunBox sun = sun_box(i);
+        if (std::isinf(sun.top)) {
+            // Never turned away: every ray that comes by the cells it lies in, at any height a ray is
+            // followed to.
+            const auto &t = tris_[i];
+            const auto far = sun_foot({0.0, 0.0, -g.max_height});
+            const double wide = g.cell + 0.01;
+            sun.n0 = static_cast<float>(std::min({t.a[0], t.b[0], t.c[0]}) + std::min(far[0], 0.0) - wide);
+            sun.n1 = static_cast<float>(std::max({t.a[0], t.b[0], t.c[0]}) + std::max(far[0], 0.0) + wide);
+            sun.e0 = static_cast<float>(std::min({t.a[1], t.b[1], t.c[1]}) + std::min(far[1], 0.0) - wide);
+            sun.e1 = static_cast<float>(std::max({t.a[1], t.b[1], t.c[1]}) + std::max(far[1], 0.0) + wide);
+        }
+        int64_t r0 = 0, r1 = 0, c0 = 0, c1 = 0;
+        range(sun.n0, sun.n1, g.origin_n, g.rows, r0, r1);
+        range(sun.e0, sun.e1, g.origin_e, g.cols, c0, c1);
+        for (int64_t r = r0; r <= r1; ++r) {
+            for (int64_t c = c0; c <= c1; ++c) {
+                float &cell = g.sun_top[static_cast<size_t>(r * g.cols + c)];
+                cell = std::max(cell, sun.top);
+            }
+        }
+    }
     grid_ = std::move(g);
+}
+
+RasterScene::SunBox RasterScene::sun_box(size_t tri) const {
+    const auto &t = tris_[tri];
+    const Vec3 e1 = sub(t.b, t.a);
+    const Vec3 e2 = sub(t.c, t.a);
+    // Edge-on to the sun (or a sliver): the hit test divides by next to nothing, and where it puts
+    // a hit is anyone's guess. Never turned away, so it decides as it always did.
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    if (!(std::fabs(dot(e1, cross(sun_direction(), e2))) > 1e-6 * std::sqrt(dot(e1, e1) * dot(e2, e2)))) {
+        return {-kInf, kInf, -kInf, kInf, kInf};
+    }
+    // Everywhere else the hit test is good to a few micrometres; a centimetre over, and what a
+    // float rounds off, is far more than that.
+    const auto a = sun_foot(t.a), b = sun_foot(t.b), c = sun_foot(t.c);
+    const auto below = [](double v) { return static_cast<float>(v - 0.01 - 1e-6 * std::fabs(v)); };
+    const auto above = [](double v) { return static_cast<float>(v + 0.01 + 1e-6 * std::fabs(v)); };
+    return {below(std::min({a[0], b[0], c[0]})), above(std::max({a[0], b[0], c[0]})),
+            below(std::min({a[1], b[1], c[1]})), above(std::max({a[1], b[1], c[1]})),
+            std::nextafter(static_cast<float>(-std::min({t.a[2], t.b[2], t.c[2]})), kInf)};
 }
 
 bool RasterScene::ray_hits(size_t tri, const Vec3 &o, const Vec3 &d, double t_min,
@@ -418,6 +476,23 @@ bool RasterScene::in_shadow(const Vec3 &p, int tri, const Clearings *clear) cons
     }
     const Vec3 s = sun_direction();
     const double rise = -s[2]; // metres up per metre along the ray
+    // What SunBox turns away: a triangle whose shadow p's ray is not in, and one with no part of it
+    // above the ray's first kShadowStartM (half of that, for rounding) - p's own roof, above all.
+    const auto foot = sun_foot(p);
+    const auto foot_n = static_cast<float>(foot[0]);
+    const auto foot_e = static_cast<float>(foot[1]);
+    const auto lowest = static_cast<float>(h0 + 0.5 * kShadowStartM * rise);
+    // All of them at once, where nothing near this ray reaches up to it (above ground only: the
+    // cells are sized for that).
+    const auto cell_at = [&g](double v, double origin, int64_t limit) {
+        // (max, then min: a NaN lands in the first cell, not outside them.)
+        return static_cast<int64_t>(
+            std::min(std::max(0.0, (v - origin) / g.cell), static_cast<double>(limit - 1)));
+    };
+    if (h0 >= 0.0 && g.sun_top[static_cast<size_t>(cell_at(foot[0], g.origin_n, g.rows) * g.cols +
+                                                   cell_at(foot[1], g.origin_e, g.cols))] < lowest) {
+        return false;
+    }
     // Past this the ray is above everything that could block it.
     const double t_end = (g.max_height - h0) / rise;
 
@@ -461,8 +536,13 @@ bool RasterScene::in_shadow(const Vec3 &p, int tri, const Clearings *clear) cons
         // tallest geometry is below that cannot block it.
         if (g.start[cell] != g.start[cell + 1] && h0 + rise * t_cell <= g.top[cell]) {
             for (uint32_t k = g.start[cell]; k < g.start[cell + 1]; ++k) {
+                const SunBox &sun = g.sun[k];
+                if (foot_n < sun.n0 || foot_n > sun.n1 || foot_e < sun.e0 || foot_e > sun.e1 ||
+                    sun.top < lowest) {
+                    continue;
+                }
                 const uint32_t other = g.items[k];
-                if (static_cast<int>(other) != tri && ray_hits(other, p, s, 1e-3, clear)) {
+                if (static_cast<int>(other) != tri && ray_hits(other, p, s, kShadowStartM, clear)) {
                     return true;
                 }
             }
@@ -502,7 +582,7 @@ void RasterScene::albedo(int tri, const Vec3 &p, double footprint_m, double out[
     b.building = tri_building_[i];
     b.frame = &frames_[tri_frame_[i]];
     if (b.frame->kind == SurfaceFrame::Kind::kRoof) {
-        b.edge_distance_m = edge_distance(i, p);
+        b.edge_distance_m = edge_distance(i, p, WorldTexture::kRoofEdgeReachM);
     }
     texture_.building(p, b, footprint_m, out);
 }
@@ -525,13 +605,19 @@ void RasterScene::light(int tri, const Vec3 &p, double out[3], const Clearings *
     }
 }
 
-double RasterScene::edge_distance(size_t tri, const Vec3 &p) const {
+double RasterScene::edge_distance(size_t tri, const Vec3 &p, double within_m) const {
     const uint32_t frame = tri_frame_[tri];
     if (frames_[frame].kind == SurfaceFrame::Kind::kRoof) {
         double best_sq = 1e18;
         for (uint32_t k = roof_outline_start_[frame]; k < roof_outline_start_[frame + 1]; ++k) {
             const Vec3 &a = roof_outline_[k][0];
-            const Vec3 d = sub(roof_outline_[k][1], a);
+            const Vec3 &b = roof_outline_[k][1];
+            // Further off than within_m north or east is further off than that.
+            if (std::min(a[0], b[0]) - p[0] > within_m || p[0] - std::max(a[0], b[0]) > within_m ||
+                std::min(a[1], b[1]) - p[1] > within_m || p[1] - std::max(a[1], b[1]) > within_m) {
+                continue;
+            }
+            const Vec3 d = sub(b, a);
             const Vec3 ap = sub(p, a);
             const double len_sq = dot(d, d);
             const double s = len_sq > 0.0 ? std::clamp(dot(ap, d) / len_sq, 0.0, 1.0) : 0.0;
