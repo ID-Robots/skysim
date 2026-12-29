@@ -502,6 +502,11 @@ if(Python3_FOUND)
     add_test(NAME fleet_bench_setup
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/fleet_bench_setup_test.py)
     set_tests_properties(fleet_bench_setup PROPERTIES LABELS "unit" TIMEOUT 60)
+    # The fleet bench with the gateway's airspace code watching (TASK-3080): a recorded head-on
+    # flight becomes alert lines the metrics read (a stub gateway here), the run scores its own log.
+    add_test(NAME fleet_airspace
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/fleet_airspace_test.py)
+    set_tests_properties(fleet_airspace PROPERTIES LABELS "unit" TIMEOUT 60)
     # The Guardian bench scenes and label writer (TASK-3153): catalog and sweep checks, the seeded
     # plan, the lake label fields, a stubbed render; survey_still --light where it is built.
     add_test(NAME guardian_looks

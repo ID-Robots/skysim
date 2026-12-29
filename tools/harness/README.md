@@ -68,6 +68,46 @@ lead time = event time minus the earliest alert naming its drones within look-ah
 before it; a false alarm is an alert with no LoS or crash of its drones in the look-ahead + 10 s
 after it. Alert wall-clock `ts` is mapped to sim time through the bench's own (wall, sim) samples.
 
+**With the gateway's airspace watching** (`--gateway-src`, `fleet_airspace.py`): the same flight, with
+the gateway's real airspace code (prediction, alerts, fixes) reading every autopilot, and its alerts
+scored in the same run.
+
+```bash
+mkdir gw && git -C <gateway checkout> archive <branch> | tar -x -C gw      # any source folder will do
+python3 -m venv gw-venv && gw-venv/bin/pip install -r gw/requirements.txt
+python3 tools/harness/fleet_bench.py --sitl-image <registry>/skyhub-sitl:dev-4ffeab5 \
+    --scenario head-on --gateway-src gw --gateway-python gw-venv/bin/python --out build/fleet_bench/watched
+#   --apply-fixes      also approve every fix it proposes, so the yielding drone flies it
+```
+
+`fleet_airspace.py` runs under `--gateway-python` and starts the gateway's own monitor, resolution
+engine and command service on an in-memory database. The gateway talks to a drone over a rosbridge
+socket; here the far end of that socket is a second MAVLink link to each SITL (SERIAL1, TCP
+5762+10·I), which turns telemetry and the uploaded mission into the MAVROS topics the gateway
+subscribes to, at the rates it asks for, and its service calls back into MAVLink. Everything between
+is the gateway's code, unchanged and with its default thresholds: `AIRSPACE_*` variables of your
+shell are not passed on. The run directory keeps `airspace.jsonl` (the `AIRSPACE_BENCH_LOG` lines)
+and `airspace_feed.jsonl` (what the gateway was given, and each tick), which
+`fleet_airspace.py --replay` plays again without a simulator.
+
+*Why this way.* Its pure prediction modules alone would have been less to start, but alert levels,
+their hysteresis and the fixes live in the monitor and the engine, which need the database: calling
+only the pure part means rewriting the rest here, and then the bench tests the copy. A gateway in
+containers needs a database server, an account and a ROS bridge per drone, and adds nothing the
+airspace code reads. An in-memory database is what the gateway's own tests of this code use.
+`tests/fleet_airspace_test.py` plays a recorded head-on flight through a stub gateway, and through
+the real one when `FLEETBENCH_GATEWAY_SRC` and `FLEETBENCH_GATEWAY_PYTHON` name it.
+
+*What it does not cover.* No radio or VPN delay, and no real MAVROS. The gateway starts watching when
+every drone is on its start point (the climb-out is 2 m apart). Missions are uploaded straight to the
+autopilots, so the check the gateway makes before a mission starts is not exercised, and of two equal
+drones the one with the higher instance number yields. An approval takes no time, an operator does.
+Drones that are close on purpose (`relay-pair`) are strangers to the gateway: its alerts about them
+count as false alarms. With `--apply-fixes` an alert whose conflict was removed has no event after
+it and counts as a false alarm too: judge false alarms on the alerts-only run.
+An alert raised earlier than look-ahead + 10 s before a crash does not count for it, even when it was
+active in between; the report prints every alert's steps, so a miss can be read against them.
+
 **World**: `--cook-world` fetches OpenStreetMap buildings (Overpass) and cooks them with
 `tools/cooker`, leaving out one outline: the stadium at the anchor (OSM relation 15441588). The cooker
 extrudes outer rings only, so the stadium became a solid 8 m box over the pitch, and skysim's
