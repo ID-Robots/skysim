@@ -385,11 +385,16 @@ class Gateway:
                 "took_s": round(time.time() - begun, 3)}
 
 
-def replay(rows: list[dict], vehicles: dict[int, Vehicle]) -> None:
+def replay(rows: list[dict], vehicles: dict[int, Vehicle], failed: list[str]) -> None:
     begun, first = time.monotonic(), rows[0]["w"]
-    for r in rows:
-        time.sleep(max(0.0, begun + r["w"] - first - time.monotonic()))
-        vehicles[r["drone"]].deliver(r["topic"], r["msg"])
+    try:
+        for r in rows:
+            time.sleep(max(0.0, begun + r["w"] - first - time.monotonic()))
+            v = vehicles[r["drone"]]
+            v.record({"w": round(time.time(), 3), "drone": r["drone"], "topic": r["topic"], "msg": r["msg"]})
+            v.deliver(r["topic"], r["msg"])
+    except Exception as e:  # a recording that cannot be played is no recording played to its end
+        failed.append(f"{type(e).__name__}: {e}")
 
 
 def main() -> int:
@@ -432,8 +437,9 @@ def main() -> int:
         print(json.dumps(gateway.about()), flush=True)
         os._exit(0)  # its connections' sender threads would keep the process for a second
 
+    failed: list[str] = []
     if rows:
-        playing = [threading.Thread(target=replay, args=(rows, gateway.vehicles), daemon=True)]
+        playing = [threading.Thread(target=replay, args=(rows, gateway.vehicles, failed), daemon=True)]
     else:
         playing = [threading.Thread(target=v.fly, daemon=True) for v in gateway.vehicles.values()]
     for t in playing:
@@ -443,7 +449,12 @@ def main() -> int:
     def going() -> bool:  # to the end of the recording, or while every link and the bench live
         return all(t.is_alive() for t in playing) and os.getppid() == parent
 
-    while going() and not gateway.watching():
+    while not gateway.watching():
+        if not going():  # no ready file: the bench must not start a mission nobody watches
+            print("stopped before every drone was read: "
+                  + (f"the recording failed ({failed[0]})" if failed else
+                     "the recording is over" if rows else "a link or the bench is gone"), flush=True)
+            os._exit(1)
         time.sleep(0.2)
     open(log or os.devnull, "a").close()  # from here a line that is not there is an alert not raised
     print(f"watching {len(drones)} drones: {json.dumps(gateway.about())}", flush=True)
@@ -452,10 +463,10 @@ def main() -> int:
         row = gateway.tick(args.apply_fixes)
         record({"w": round(time.time(), 3), "tick": {**row, "errors": errors.count}})
         time.sleep(max(0.05, gateway.monitor.tick_seconds() - (time.monotonic() - begun)))
-    print("stopped: " + ("the recording is over" if rows else "a link or the bench is gone"),
-          flush=True)
+    print("stopped: " + (f"the recording failed ({failed[0]})" if failed else
+                         "the recording is over" if rows else "a link or the bench is gone"), flush=True)
     sys.stdout.flush()
-    os._exit(0 if rows else 1)
+    os._exit(0 if rows and not failed else 1)
 
 
 if __name__ == "__main__":

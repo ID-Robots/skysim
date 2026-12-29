@@ -1131,9 +1131,13 @@ def public_arg(a: str, args: argparse.Namespace) -> str:
     for image in (args.sitl_image, args.sim_image):
         if image:
             a = a.replace(image, short_image(image))
-    if args.gateway_src:
-        a = a.replace(args.gateway_src, "<gateway source>")
-        a = a.replace(args.gateway_python, "<gateway python>")
+    if args.gateway_src:  # whole words or what is inside them: "gw" is no part of "gw-venv"
+        for path, name in ((args.gateway_python, "<gateway python>"), (args.gateway_src, "<gateway source>")):
+            base = path.rstrip(os.sep) or path
+            if a in (path, base):
+                a = name
+            elif a.startswith(base + os.sep):
+                a = name + a[len(base):]
     a = a.replace(REPO + os.sep, "").replace(REPO, ".")
     return a.replace(os.path.expanduser("~"), "~")
 

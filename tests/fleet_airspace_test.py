@@ -120,6 +120,39 @@ class RecordedHeadOn(unittest.TestCase):
             with open(log) as f, open(feed) as g:
                 return fm.load_alerts(f), fm.load_alerts(g)
 
+    def stub(self, tmp: str) -> str:
+        src = os.path.join(tmp, "gw")
+        for name, text in STUB.items():
+            os.makedirs(os.path.dirname(os.path.join(src, name)), exist_ok=True)
+            with open(os.path.join(src, name), "w") as f:
+                f.write(text)
+        return src
+
+    def replay_rows(self, rows: list[dict]) -> tuple[int, bool, str]:
+        """(exit status, ready file written, output) of a replay of ``rows`` through the stub."""
+        with tempfile.TemporaryDirectory(prefix="fleetbench-test-") as tmp:
+            rec, log = os.path.join(tmp, "rec.jsonl"), os.path.join(tmp, "alerts.jsonl")
+            with open(rec, "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+            out = subprocess.run([sys.executable, os.path.join(HARNESS, "fleet_airspace.py"),
+                                  "--gateway-src", self.stub(tmp), "--replay", rec, "--log", log],
+                                 capture_output=True, text=True, timeout=60)
+            return out.returncode, os.path.exists(log), out.stdout + out.stderr
+
+    def test_a_recording_that_never_shows_every_drone_writes_no_ready_file(self):
+        with open(FEED) as f:
+            rows = [r for r in map(json.loads, f) if r.get("topic") == "/mavros/state"]
+        status, ready, out = self.replay_rows(rows)
+        self.assertEqual((status, ready), (1, False), out[-2000:])
+        self.assertIn("stopped before every drone was read", out)
+
+    def test_a_recording_that_cannot_be_played_is_a_failure(self):
+        with open(FEED) as f:
+            rows = [r for r in map(json.loads, f) if "topic" in r]
+        status, ready, out = self.replay_rows([*rows, {"w": rows[-1]["w"] + 0.1, "drone": 120, "topic": "/x"}])
+        self.assertEqual(status, 1, out[-2000:])
+        self.assertIn("the recording failed", out)
+
     def check(self, src: str, python: str) -> None:
         alerts, feed = self.play(src, python)
         pair = [a for a in alerts if a["type"] == "alert" and a["kind"] == "drone"]
@@ -128,6 +161,8 @@ class RecordedHeadOn(unittest.TestCase):
         self.assertIn("warning", {a["level"] for a in pair})
         ticks = [r["tick"] for r in feed if "tick" in r]
         self.assertTrue(ticks)
+        with open(FEED) as f:  # the replayed frames are in the output feed too, so it can be replayed
+            self.assertEqual(sum(1 for r in feed if "topic" in r), sum("topic" in json.loads(r) for r in f))
         self.assertEqual({(t["read"], t["errors"]) for t in ticks}, {(2, 0)})
         self.assertEqual(ticks[-1]["planned"], 2)  # both routes were read once they flew them
         # The bench's own scoring of those lines: the crash of that flight, seen from the first.
@@ -155,6 +190,18 @@ class RecordedHeadOn(unittest.TestCase):
     def test_a_folder_that_is_no_gateway_is_refused(self):
         with tempfile.TemporaryDirectory() as src, self.assertRaises(SystemExit):
             fa.find_class(src, "AirspaceMonitor")
+
+
+class PublicCommand(unittest.TestCase):
+    def test_a_short_gateway_path_is_replaced_as_a_whole_word_only(self):
+        args = argparse.Namespace(sitl_image="", sim_image="", gateway_src="gw", gateway_python="gw-venv/bin/python")
+        words = ["--gateway-src", "gw", "--gateway-python", "gw-venv/bin/python", "gw/sub", "--out", "x.gw"]
+        self.assertEqual([fb.public_arg(w, args) for w in words],
+                         ["--gateway-src", "<gateway source>", "--gateway-python", "<gateway python>",
+                          "<gateway source>/sub", "--out", "x.gw"])
+        args.gateway_src, args.gateway_python = ".", "./venv/bin/python"
+        self.assertEqual(fb.public_arg("a.b", args), "a.b")
+        self.assertEqual(fb.public_arg("./venv/bin/python", args), "<gateway python>")
 
 
 class Msg(types.SimpleNamespace):
