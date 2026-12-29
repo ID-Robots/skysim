@@ -146,6 +146,14 @@ class RecordedHeadOn(unittest.TestCase):
         self.assertEqual((status, ready), (1, False), out[-2000:])
         self.assertIn("stopped before every drone was read", out)
 
+    def test_an_empty_recording_is_refused(self):
+        with open(FEED) as f:
+            ticks = [r for r in map(json.loads, f) if "topic" not in r]
+        for rows in ([], ticks):
+            status, ready, out = self.replay_rows(rows)
+            self.assertEqual((status, ready), (2, False), out[-2000:])
+            self.assertIn("no recorded frames", out)
+
     def test_a_recording_that_cannot_be_played_is_a_failure(self):
         with open(FEED) as f:
             rows = [r for r in map(json.loads, f) if "topic" in r]
@@ -193,6 +201,13 @@ class RecordedHeadOn(unittest.TestCase):
 
 
 class PublicCommand(unittest.TestCase):
+    def test_alerts_of_another_file_and_a_watched_flight_are_refused_together(self):
+        out = subprocess.run([sys.executable, os.path.join(HARNESS, "fleet_bench.py"), "--sim-image", "x", "--sitl-image", "x",
+                              "--tiles", "", "--gateway-src", HERE, "--alerts", "a.jsonl"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 2, out.stderr[-1000:])
+        self.assertIn("a watched flight scores its own alerts", out.stderr)
+
     def test_a_short_gateway_path_is_replaced_as_a_whole_word_only(self):
         args = argparse.Namespace(sitl_image="", sim_image="", gateway_src="gw", gateway_python="gw-venv/bin/python")
         words = ["--gateway-src", "gw", "--gateway-python", "gw-venv/bin/python", "gw/sub", "--out", "x.gw"]
@@ -202,6 +217,12 @@ class PublicCommand(unittest.TestCase):
         args.gateway_src, args.gateway_python = ".", "./venv/bin/python"
         self.assertEqual(fb.public_arg("a.b", args), "a.b")
         self.assertEqual(fb.public_arg("./venv/bin/python", args), "<gateway python>")
+        self.assertEqual(fb.public_arg("--gateway-src=./gw", argparse.Namespace(
+            sitl_image="", sim_image="", gateway_src="./gw", gateway_python="/srv/venv/bin/python")),
+            "--gateway-src=<gateway source>")
+        self.assertEqual(fb.public_arg("--gateway-python=/srv/venv/bin/python", argparse.Namespace(
+            sitl_image="", sim_image="", gateway_src="./gw", gateway_python="/srv/venv/bin/python")),
+            "--gateway-python=<gateway python>")
 
 
 class Msg(types.SimpleNamespace):

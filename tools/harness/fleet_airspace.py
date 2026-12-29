@@ -424,6 +424,8 @@ def main() -> int:
     if args.replay:
         with open(args.replay) as f:
             rows = [r for r in map(json.loads, f) if "topic" in r]
+        if not rows:
+            ap.error(f"--replay {args.replay}: no recorded frames in it")
     drones = sorted({r["drone"] for r in rows}) or [int(i) for i in args.instances.split(",") if i]
     feed = open(args.feed, "w", buffering=1) if args.feed else None
 

@@ -1134,10 +1134,12 @@ def public_arg(a: str, args: argparse.Namespace) -> str:
     if args.gateway_src:  # whole words or what is inside them: "gw" is no part of "gw-venv"
         for path, name in ((args.gateway_python, "<gateway python>"), (args.gateway_src, "<gateway source>")):
             base = path.rstrip(os.sep) or path
-            if a in (path, base):
-                a = name
-            elif a.startswith(base + os.sep):
-                a = name + a[len(base):]
+            flag, eq, value = a.partition("=") if a.startswith("--") else ("", "", a)
+            if value in (path, base):
+                value = name
+            elif value.startswith(base + os.sep):
+                value = name + value[len(base):]
+            a = flag + eq + value
     a = a.replace(REPO + os.sep, "").replace(REPO, ".")
     return a.replace(os.path.expanduser("~"), "~")
 
@@ -1268,6 +1270,8 @@ def main() -> int:
         ap.error(f"--tiles {args.tiles}: not a directory (see README, real buildings)")
     if args.apply_fixes and not args.gateway_src:
         ap.error("--apply-fixes needs --gateway-src: the fixes are the gateway's")
+    if args.alerts and args.gateway_src:
+        ap.error("--alerts and --gateway-src: a watched flight scores its own alerts")
     left = leftover_containers()
     if left:
         print(f"fleet_bench: {PREFIX}-* containers exist ({', '.join(left[:5])}): another "
