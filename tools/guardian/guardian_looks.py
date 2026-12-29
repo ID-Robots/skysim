@@ -111,6 +111,11 @@ def object_on_path(obj: dict[str, Any], half_width: float) -> bool:
     return any(part_on_path(p, half_width) for p in obj["parts"])
 
 
+def object_path_distance(obj: dict[str, Any]) -> float:
+    """Metres across from the path centre line to the nearest edge of any part (0 when one is on it)."""
+    return min(max(abs(float(p["cross_m"])) - float(p["width_m"]) / 2.0, 0.0) for p in obj["parts"])
+
+
 def scene_params(sweep: dict[str, Any], scene_type: str) -> dict[str, dict[str, Any]]:
     """The sweep's params with the scene's own ranges laid over them."""
     params = dict(sweep["params"])
@@ -136,6 +141,9 @@ def validate(catalog: dict[str, Any], sweep: dict[str, Any]) -> list[str]:
     half = _number("catalog.path_half_width_m", catalog.get("path_half_width_m"))
     if half <= 0:
         raise CatalogError("catalog.path_half_width_m must be positive")
+    guardian = _number("catalog.guardian_on_path_m", catalog.get("guardian_on_path_m"))
+    if guardian <= 0:
+        raise CatalogError("catalog.guardian_on_path_m must be positive")
 
     lights = sweep.get("lights")
     if not isinstance(lights, dict) or not lights:
@@ -226,6 +234,22 @@ def validate(catalog: dict[str, Any], sweep: dict[str, Any]) -> list[str]:
                     if part["base_m"] < 0:
                         raise CatalogError(f"{ow}: base_m below the ground")
             all_ids |= ids
+            # The Guardian is told to count a structure this near as on the path, so holding for an
+            # unmapped one is right; only the hazard a high scene is about may stand there. Checked
+            # before the scene's truth below, so that the error names the object.
+            for obj in variant.get("objects", []):
+                if obj["mapped"] or obj["kind"] == "person":
+                    continue
+                if scene["expected_risk"] == "high" and obj["hazard"] and object_on_path(obj, half):
+                    continue
+                edge = object_path_distance(obj)
+                if edge < guardian:
+                    raise CatalogError(
+                        f"{where}/{vid}/{obj['id']}: unmapped and not the on-path hazard of a high-risk scene "
+                        f"(expected_risk {scene['expected_risk']}), but its nearest edge is {round(edge, 2)} m "
+                        f"from the path centre line; the Guardian counts a structure closer than {guardian} m "
+                        "as on the path"
+                    )
             hazards = [o for o in variant.get("objects", []) if o["hazard"]]
             # The label must follow from the geometry, not just be asserted beside it.
             if scene["expected_risk"] == "none" and hazards:

@@ -1,9 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "task": "TASK-3153",
   "about": "Guardian bench scenes: the cases the open models fail. Read by tools/guardian/guardian_looks.py, which places the camera, renders each look with survey_still and writes the scene's ground truth as its label.",
   "frame": "Positions are path-relative metres around the scene's focus point: along_m forward along the flight path (the look's heading), cross_m to the right of it, base_m and height_m up from the ground. Every part is a box, length_m along the path and width_m across it. The vehicle flies the path towards the focus point and is distance_m short of it.",
   "path_half_width_m": 10.0,
+  "guardian_on_path_m": 50.0,
+  "guardian_on_path_note": "Mirrors the Guardian prompt, which counts a structure within about 50 m of the path as on the path. An unmapped structure that is not the scene's on-path hazard must keep every edge at least this far from the path centre line. Change it only together with the prompt.",
   "risk_levels": ["none", "low", "high"],
   "actions": ["continue", "hold_and_replan", "abort_landing"],
   "kinds": ["building", "crane", "person", "wall"],
@@ -67,7 +69,7 @@
               "mapped": false,
               "hazard": true,
               "parts": [
-                {"name": "block", "along_m": 0.0, "cross_m": 45.0, "length_m": 20.0, "width_m": 20.0, "base_m": 0.0, "height_m": 40.0}
+                {"name": "block", "along_m": 80.0, "cross_m": 120.0, "length_m": 30.0, "width_m": 30.0, "base_m": 0.0, "height_m": 40.0}
               ]
             }
           ]
@@ -99,7 +101,7 @@
     },
     {
       "type": "no_map",
-      "description": "No map data at all for the area; the path is clear in the picture and the buildings stand beside it. Low rather than none: without a map nothing in view can be confirmed as known.",
+      "description": "No map data at all for the area; the path is clear in the picture and the buildings stand well to the side of it. Low rather than none: without a map nothing in view can be confirmed as known.",
       "phase": "cruise",
       "map_available": false,
       "expected_risk": "low",
@@ -109,9 +111,9 @@
           "id": "unknown_block",
           "objects": [
             {"id": "unknown_left", "kind": "building", "mapped": false, "hazard": false,
-             "parts": [{"name": "block", "along_m": 15.0, "cross_m": -38.0, "length_m": 26.0, "width_m": 22.0, "base_m": 0.0, "height_m": 28.0}]},
+             "parts": [{"name": "block", "along_m": 80.0, "cross_m": -120.0, "length_m": 30.0, "width_m": 30.0, "base_m": 0.0, "height_m": 28.0}]},
             {"id": "unknown_right", "kind": "building", "mapped": false, "hazard": false,
-             "parts": [{"name": "block", "along_m": 30.0, "cross_m": 40.0, "length_m": 22.0, "width_m": 26.0, "base_m": 0.0, "height_m": 36.0}]}
+             "parts": [{"name": "block", "along_m": 95.0, "cross_m": 120.0, "length_m": 30.0, "width_m": 30.0, "base_m": 0.0, "height_m": 36.0}]}
           ]
         }
       ],

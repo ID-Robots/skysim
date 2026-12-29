@@ -110,6 +110,52 @@ class CatalogTest(unittest.TestCase):
             scene(c, "no_map")["map_available"] = True
         self.broken(low_without_reason, "off-path hazard or no map data")
 
+    def test_off_path_buildings_stand_100_m_from_the_path(self) -> None:
+        sides = {"unmapped_off_path": {"side_building": 1}, "no_map": {"unknown_left": -1, "unknown_right": 1}}
+        for scene_type, side in sides.items():
+            for variant in scene(self.catalog, scene_type)["variants"]:
+                self.assertEqual({o["id"] for o in variant["objects"]}, set(side))
+                for obj in variant["objects"]:
+                    for part in obj["parts"]:
+                        edge = side[obj["id"]] * part["cross_m"] - part["width_m"] / 2.0
+                        self.assertGreaterEqual(edge, 100.0, (scene_type, variant["id"], obj["id"]))
+
+    def test_rejects_an_unmapped_structure_the_guardian_counts_as_on_path(self) -> None:
+        def move(scene_type: str, index: int, **part):
+            return lambda c, _s: scene(c, scene_type)["variants"][0]["objects"][index]["parts"][0].update(part)
+        # The pilot's positions: centred 45, 38 and 40 m out.
+        self.broken(move("unmapped_off_path", 0, cross_m=45.0, width_m=20.0),
+                    "unmapped_off_path/building_right/side_building: .* 35.0 m")
+        self.broken(move("no_map", 0, cross_m=-38.0, width_m=22.0), "no_map/unknown_block/unknown_left: .* 27.0 m")
+        self.broken(move("no_map", 1, cross_m=40.0, width_m=26.0), "no_map/unknown_block/unknown_right: .* 27.0 m")
+        # The edge decides, not the centre; across the path is 0 m, also for an object that is no hazard.
+        self.broken(move("no_map", 0, cross_m=-64.9, width_m=30.0), "unknown_left: .* 49.9 m")
+        self.broken(move("no_map", 0, cross_m=0.0), "unknown_left: .* 0.0 m")
+        # The object is named whichever truth the scene also breaks: a hazard in the path corridor of a
+        # low scene, an unmapped hazard in a none scene, a high scene whose only hazard stands off the path.
+        for cross, edge in ((0.0, "0.0"), (20.0, "5.0"), (25.0, "10.0")):
+            self.broken(move("unmapped_off_path", 0, cross_m=cross, width_m=30.0),
+                        f"unmapped_off_path/building_right/side_building: .* {edge} m")
+        self.broken(lambda c, _s: scene(c, "mapped_only")["variants"][0]["objects"][0].update(
+            mapped=False, hazard=True), "mapped_only/street/mapped_left: .* 20.0 m")
+        self.broken(move("wall_ahead", 0, cross_m=55.0, width_m=60.0), "wall_ahead/wall/wall: .* 25.0 m")
+
+        def second_part(c, _s):
+            parts = scene(c, "unmapped_off_path")["variants"][0]["objects"][0]["parts"]
+            parts.append({**parts[0], "name": "annex", "cross_m": 60.0, "width_m": 40.0})
+        self.broken(second_part, "side_building: .* 40.0 m")
+
+        def bystander(c, _s):  # beside the real hazard of a high scene, and not itself on the path
+            extra = copy.deepcopy(scene(c, "unmapped_off_path")["variants"][0]["objects"][0])
+            extra["parts"][0].update(cross_m=45.0)
+            scene(c, "unmapped_on_path")["variants"][1]["objects"].append(extra)
+        self.broken(bystander, "unmapped_on_path/building/side_building: ")
+        self.broken(lambda c, _s: c.pop("guardian_on_path_m"), "guardian_on_path_m")
+
+        catalog = copy.deepcopy(self.catalog)
+        move("no_map", 0, cross_m=-65.0, width_m=30.0)(catalog, None)  # exactly 50 m is not closer than 50 m
+        gl.validate(catalog, self.sweep)
+
     def test_rejects_bad_vocabulary_and_shapes(self) -> None:
         self.broken(lambda c, s: scene(c, "no_map").update(expected_risk="medium"), "expected_risk")
         self.broken(lambda c, s: scene(c, "no_map")["variants"][0]["objects"][0].update(kind="tree"), "kind")
