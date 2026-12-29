@@ -7,7 +7,9 @@ mission over MAVLink, fly every drone to its start point, start all missions at 
 judge the flight on skysim's ground truth, never on the EKF: crashes (mid-air pairs,
 building contacts), loss-of-separation pairs (30 m horizontal AND 15 m vertical by default),
 minimum separation and missions finished; with --alerts, alert lead time and false alarms
-(fleet_metrics.py).
+(fleet_metrics.py). With --gateway-src the gateway's own airspace code watches the flight
+(fleet_airspace.py) and its alerts are scored in the same run; --apply-fixes also flies the
+fixes it proposes.
 
 Setup, not measured: skysim spawns its vehicles on a line at the map anchor (2 m apart,
 westward), so each drone climbs to its own transit altitude (65 m + 2.5 m per drone, every
@@ -23,6 +25,8 @@ the end, also on failure or Ctrl-C.
 Usage:
   python3 tools/harness/fleet_bench.py --sitl-image skyhub-sitl:dev-4ffeab5 \\
       --scenario head-on --scenario dense-24 --out build/fleet_bench/run1
+  python3 tools/harness/fleet_bench.py --sitl-image skyhub-sitl:dev-4ffeab5 --scenario head-on \\
+      --gateway-src <gateway source> --gateway-python <its venv>/bin/python [--apply-fixes]
   python3 tools/harness/fleet_bench.py --analyse build/fleet_bench/run1/head-on --alerts gw.jsonl
   python3 tools/harness/fleet_bench.py --report build/fleet_bench/*/results.json --out docs/bench/x
 """
@@ -78,6 +82,9 @@ TRANSIT_CLEAR_M = 5.0       # lowest transit level above the highest start point
 DESCENT_NEAR_M = 20.0       # start points closer than this take their vertical move in turn
 TRANSIT_SPEED_MPS = 15.0
 SETTLE_S = 3.0
+
+AIRSPACE_LOG, AIRSPACE_FEED = "airspace.jsonl", "airspace_feed.jsonl"  # in the run directory
+WATCH_WALL_S = 120.0        # for the gateway's airspace code to have read every drone
 
 
 # --- geometry ---------------------------------------------------------------------------------
@@ -271,6 +278,15 @@ class Procs:
         self.tmpdirs.append(cwd)
         return self._popen([name, *sitl_args, "--defaults", defaults], name,
                            executable=os.path.abspath(a.binary), cwd=cwd)
+
+    def airspace(self, instances: list[int], log: str) -> subprocess.Popen:
+        """The gateway's airspace code, on a MAVLink link of its own to every autopilot."""
+        a = self.args
+        cmd = [a.gateway_python, os.path.join(HERE, "fleet_airspace.py"),
+               "--gateway-src", a.gateway_src, "--log", log,
+               "--feed", os.path.join(self.run_dir, AIRSPACE_FEED),
+               "--instances", ",".join(str(i) for i in instances)]
+        return self._popen(cmd + ["--apply-fixes"] * a.apply_fixes, f"{PREFIX}-airspace")
 
     def kill_all(self) -> None:
         # Containers in one call first: a docker client does not pass SIGTERM on to the
@@ -610,6 +626,8 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
     label = sc["name"] if n is None or n == sc.get("n") else f"{sc['name']} (n={n})"
     run_dir = os.path.join(out_dir, sc["name"] if n is None or n == sc.get("n")
                            else f"{sc['name']}-{len(plans)}")
+    if args.gateway_src:
+        label += ", with fixes" if args.apply_fixes else ", alerts only"
     os.makedirs(run_dir, exist_ok=True)
     result: dict = {"scenario": sc["name"], "label": label, "drones": len(plans),
                     "description": sc.get("description", ""), "status": "failed"}
@@ -713,6 +731,20 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
         if run.abort.is_set():
             result["reason"] = run.reason
             return result
+        watch = None
+        if args.gateway_src:  # it starts here: the climb-out, 2 m apart, is no part of the test
+            air_log = os.path.join(run_dir, AIRSPACE_LOG)
+            if os.path.exists(air_log):
+                os.remove(air_log)
+            watch = procs.airspace([fv.instance for fv in fleet], air_log)
+            deadline = time.time() + WATCH_WALL_S
+            while not os.path.exists(air_log) and not run.abort.is_set():
+                if watch.poll() is not None or time.time() > deadline:
+                    run.fail(f"the gateway's airspace never watched (see {PREFIX}-airspace.log)")
+                time.sleep(0.2)
+            if run.abort.is_set():
+                result["reason"] = run.reason
+                return result
         t_settle = run.sim_t + SETTLE_S
         while run.sim_t < t_settle and not run.abort.is_set():
             time.sleep(0.1)
@@ -727,6 +759,9 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
                 break
             if sim.poll() is not None:
                 run.fail("skysim exited during the mission")
+                break
+            if watch is not None and watch.poll() is not None:
+                run.fail("the gateway's airspace stopped during the mission")
                 break
             if all(fv.finished_t is not None or fv.disarmed_t is not None for fv in fleet):
                 break
@@ -766,6 +801,8 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
             "autopilot": versions[0] if versions else None,
             "preflight_building_hits": hits,
         }
+        if watch is not None:
+            record["airspace"] = {**args.gateway, "fixes": args.apply_fixes}
         with open(os.path.join(run_dir, "run.json"), "w") as f:
             json.dump(record, f, indent=1)
     finally:
@@ -778,6 +815,27 @@ def run_scenario(args: argparse.Namespace, sc: dict, n: int | None, out_dir: str
 
 
 # --- analysis ---------------------------------------------------------------------------------
+
+def airspace_watch(rec: dict, records: list[dict], feed: list[dict], to_sim: fm.TimeMap) -> dict:
+    """What the gateway's airspace did in the measured window: its ticks, so that a missed crash
+    can be told from a monitor that was not looking, and what became of its alerts and fixes."""
+    t0, t_end = rec["t0"], rec["t_end"]
+    ticks = [(t, r["tick"]) for r in feed if "tick" in r and t0 <= (t := to_sim.sim(r["w"])) <= t_end]
+    times = [t0, *(t for t, _ in ticks), t_end]
+    names = {d["instance"]: d["name"] for d in rec["drones"]}
+
+    def steps(kind: str) -> list[dict]:  # "state": an active alert's is its level
+        return [{"id": r["id"], "t": round(to_sim.sim(fm.parse_ts(r["ts"])) - t0, 2),
+                 "drone": "-".join(names[i] for i in r.get("drone_ids") or [r["drone_id"]]),
+                 "kind": r["kind"], "state": r["level"] if r["state"] == "active" else r["state"]}
+                for r in records if r.get("type") == kind]
+
+    return {**rec["airspace"], "ticks": len(ticks),
+            "ticks_all_read": sum(k["read"] == len(names) for _, k in ticks),
+            "max_gap_s": round(max(b - a for a, b in zip(times, times[1:])), 2),
+            "errors": max((k["errors"] for _, k in ticks), default=0),
+            "alert_steps": steps("alert"), "resolutions": steps("resolution")}
+
 
 def analyse(args: argparse.Namespace, run_dir: str, full_truth: str | None = None) -> dict:
     with open(os.path.join(run_dir, "run.json")) as f:
@@ -858,17 +916,24 @@ def analyse(args: argparse.Namespace, run_dir: str, full_truth: str | None = Non
     out["preflight_building_hits"] = rec.get("preflight_building_hits", [])
     out["params"] = {"pz_h_m": args.pz_h, "pz_v_m": args.pz_v, "truth_hz": truth_hz,
                      "contact_m": contact}
-    if args.alerts:
+    alerts = args.alerts
+    if not alerts and rec.get("airspace"):  # the run's own: the gateway watched it
+        alerts = os.path.join(run_dir, AIRSPACE_LOG)
+    if alerts:
         resolve = {d["name"]: d["name"] for d in rec["drones"]}
         resolve.update({str(d["instance"]): d["name"] for d in rec["drones"]})
         if args.drone_map:
             with open(args.drone_map) as f:
                 resolve.update({str(k): str(v) for k, v in json.load(f).items()})
-        with open(args.alerts) as f:
+        with open(alerts) as f:
             records = fm.load_alerts(f)
         events = sorted(fm.los_events(tracker, intended) + midair + building, key=lambda e: e.t)
         out["alerts"] = fm.score_alerts(records, events, fm.TimeMap(walls), resolve,
                                         args.lookahead, t0, t_end, args.alert_margin)
+        if rec.get("airspace") and not args.alerts:
+            with open(os.path.join(run_dir, AIRSPACE_FEED)) as f:
+                out["airspace"] = airspace_watch(rec, records, fm.load_alerts(f), fm.TimeMap(walls))
+            out["airspace"]["window_s"] = args.lookahead + args.alert_margin
     with open(os.path.join(run_dir, "result.json"), "w") as f:
         json.dump(out, f, indent=1)
     return out
@@ -901,6 +966,28 @@ def host_info() -> dict:
             "loadavg_at_start": [round(x, 2) for x in os.getloadavg()]}
 
 
+def airspace_lines(r: dict) -> list[str]:
+    """The report's lines of a run the gateway's airspace watched."""
+    air = r["airspace"]
+    lines = [f"  - gateway airspace, {'every fix approved at once' if air['fixes'] else 'alerts only'}"
+             f": {air['ticks']} ticks, every drone read in {air['ticks_all_read']}, longest gap "
+             f"{air['max_gap_s']} s, {air['errors']} errors logged"]
+    for ev in r["alerts"]["per_event"]:
+        if ev["kind"] != "los":
+            lead = (f"**missed**, no alert raised in the {air['window_s']:g} s before it" if ev["lead_s"] is None
+                    else f"first alert {ev['lead_s']} s before it")
+            lines.append(f"  - {ev['kind']} crash {'-'.join(ev['vehicles'])} at t+{ev['t']} s: {lead}")
+    for what, records in (("alert", air["alert_steps"]), ("fix", air["resolutions"])):
+        for i in dict.fromkeys(x["id"] for x in records):
+            steps = [x for x in records if x["id"] == i]
+            lines.append(f"  - {what} for {steps[0]['drone']}, {steps[0]['kind']}: "
+                         + ", ".join(f"{x['state']} t+{x['t']} s" for x in steps))
+    if air["fixes"]:
+        lines.append("  - a conflict its fix removed leaves an alert with no event after it: the "
+                     "table counts it as a false alarm; judge false alarms on the alerts-only run")
+    return lines
+
+
 def write_report(doc: dict, out: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out + ".json", "w") as f:
@@ -920,6 +1007,11 @@ def write_report(doc: dict, out: str) -> None:
     p = doc["params"]
     lines.append(f"| Separation | LoS = closer than {p['pz_h_m']:g} m horizontally AND "
                  f"{p['pz_v_m']:g} m vertically; truth sampled at {p['truth_hz']:g} Hz |")
+    watched = {r["airspace"]["source_sha256"]: r["airspace"] for r in runs if r.get("airspace")}
+    for a in watched.values():
+        lines.append(f"| Gateway | its airspace package (sha256 {a['source_sha256']}), with its own settings: "
+                     f"look-ahead {a['lookahead_s']:g} s, zone {a['pz_h_m']:g} m / {a['pz_v_m']:g} m, "
+                     f"a tick every {a['tick_s']:g} s |")
     lines.append(f"| Scenarios | {', '.join(r['label'] for r in runs)} |")
     lines.append("")
     lines.append(fm.markdown_table([dict(r, scenario=r["label"]) for r in runs]))
@@ -955,6 +1047,8 @@ def write_report(doc: dict, out: str) -> None:
             lines.append("  - wreck came down on a building after its mid-air crash (not "
                          "counted as a building crash): " + ", ".join(
                              f"{m['vehicle']} at t+{m['t']} s" for m in c["wreck_on_building"]))
+        if r.get("airspace"):
+            lines += airspace_lines(r)
         su = r.get("setup_crashes", {})
         if su.get("midair_vehicles") or su.get("building_vehicles"):
             lines.append(f"  - crashes during setup (not in the table): {su}")
@@ -1037,8 +1131,21 @@ def public_arg(a: str, args: argparse.Namespace) -> str:
     for image in (args.sitl_image, args.sim_image):
         if image:
             a = a.replace(image, short_image(image))
+    if args.gateway_src:
+        a = a.replace(args.gateway_src, "<gateway source>")
+        a = a.replace(args.gateway_python, "<gateway python>")
     a = a.replace(REPO + os.sep, "").replace(REPO, ".")
     return a.replace(os.path.expanduser("~"), "~")
+
+
+def gateway_check(args: argparse.Namespace) -> dict:
+    """Load the gateway once before anything flies: what will watch, or why it cannot."""
+    out = sh([args.gateway_python, os.path.join(HERE, "fleet_airspace.py"), "--gateway-src",
+              args.gateway_src, "--check"], timeout=120)
+    if out.returncode != 0:
+        raise SystemExit("fleet_bench: --gateway-src does not load with --gateway-python:\n"
+                         + out.stderr.strip()[-1500:])
+    return json.loads(out.stdout.strip().splitlines()[-1])
 
 
 def scenario_refs(args: argparse.Namespace) -> list[str]:
@@ -1069,6 +1176,16 @@ def main() -> int:
     ap.add_argument("--keep-truth", action="store_true", help="keep the full-rate truth.csv")
     ap.add_argument("--alerts", default="", help="gateway AIRSPACE_BENCH_LOG jsonl")
     ap.add_argument("--drone-map", default="", help="json {gateway drone_id: bench name}")
+    ap.add_argument("--gateway-src", default="", metavar="DIR",
+                    help="fly with the gateway's airspace code watching and score its alerts in the "
+                    "same run: a gateway source folder (a checkout, or a git archive of the branch to "
+                    "test). Needs --gateway-python; no gateway, database or account has to run")
+    ap.add_argument("--gateway-python", default=sys.executable, metavar="PYTHON",
+                    help="a Python with the gateway's requirements.txt installed, for --gateway-src "
+                    "(default: this one)")
+    ap.add_argument("--apply-fixes", action="store_true",
+                    help="with --gateway-src: approve every fix the gateway proposes at once, so the "
+                    "yielding drone flies it (default: alerts only, no drone is commanded)")
     ap.add_argument("--lookahead", type=float, default=30.0, help="alert look-ahead, s")
     ap.add_argument("--alert-margin", type=float, default=10.0)
     ap.add_argument("--boot-timeout", type=float, default=600.0, help="wall s")
@@ -1145,11 +1262,16 @@ def main() -> int:
         ap.error(f"{args.sim} not built (cmake --build build --target skysim) and no --sim-image")
     if args.tiles and not os.path.isdir(args.tiles):
         ap.error(f"--tiles {args.tiles}: not a directory (see README, real buildings)")
+    if args.apply_fixes and not args.gateway_src:
+        ap.error("--apply-fixes needs --gateway-src: the fixes are the gateway's")
     left = leftover_containers()
     if left:
         print(f"fleet_bench: {PREFIX}-* containers exist ({', '.join(left[:5])}): another "
               "bench is running or one was not cleaned up; refusing to touch them")
         return 2
+
+    if args.gateway_src:
+        args.gateway = gateway_check(args)
 
     def on_term(signum, frame):  # finally-blocks clean up on SIGTERM as on Ctrl-C
         raise SystemExit(128 + signum)
