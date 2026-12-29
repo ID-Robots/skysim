@@ -202,11 +202,18 @@ class RecordedHeadOn(unittest.TestCase):
 
 class PublicCommand(unittest.TestCase):
     def test_alerts_of_another_file_and_a_watched_flight_are_refused_together(self):
-        out = subprocess.run([sys.executable, os.path.join(HARNESS, "fleet_bench.py"), "--sim-image", "x", "--sitl-image", "x",
-                              "--tiles", "", "--gateway-src", HERE, "--alerts", "a.jsonl"],
-                             capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.returncode, 2, out.stderr[-1000:])
-        self.assertIn("a watched flight scores its own alerts", out.stderr)
+        import contextlib
+        import io
+        from unittest import mock
+
+        argv = ["fleet_bench.py", "--sim-image", "x", "--sitl-image", "x", "--tiles", "",
+                "--gateway-src", HERE, "--alerts", "a.jsonl"]
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as done:
+            fb.main()
+        self.assertEqual(done.exception.code, 2, err.getvalue()[-1000:])
+        self.assertIn("a watched flight scores its own alerts", err.getvalue())
 
     def test_a_short_gateway_path_is_replaced_as_a_whole_word_only(self):
         args = argparse.Namespace(sitl_image="", sim_image="", gateway_src="gw", gateway_python="gw-venv/bin/python")
