@@ -91,6 +91,13 @@ void test_scanned_ground(const std::filesystem::path &work) {
     CHECK(w.ground_height(10.0, 10.0) == 2.0 && w.ground_height(10.0, -10.0) == -3.0);
     CHECK(std::abs(w.ground_height(10.0, 1.0) - 0.75) < 1e-6); // on the ramp, between the samples' heights
     CHECK(w.ground_height(-10.0, 10.0) == 0.0);                // outside the scan
+    // Which paths pass over it: with a point on it, across it from side to side, however far, and beside it.
+    const auto &g = *w.ground();
+    CHECK(g.under_path({{10.0, 10.0, -5.0}}) && g.under_path({{10.0, 10.0, -5.0}, {10.0, 10.0, -9.0}}));
+    CHECK(g.under_path({{10.0, -400.0, -5.0}, {10.0, 400.0, -5.0}}));
+    CHECK(g.under_path({{-1e6, -1e6, -5.0}, {1e6, 1e6, -5.0}}));
+    CHECK(!g.under_path({{-10.0, -400.0, -5.0}, {-10.0, 400.0, -5.0}}));
+    CHECK(!g.under_path({{-400.0, 10.0, -5.0}, {-10.0, 10.0, -5.0}}) && !g.under_path({}));
 
     // A landing above z = 0, one below it, and one outside the scan: each on its ground, and each a
     // touch of the ground, not a building strike.

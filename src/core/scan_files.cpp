@@ -316,13 +316,29 @@ bool GroundMap::under_path(const std::vector<Vec3> &waypoints_ned) const {
     for (size_t i = 0; i < waypoints_ned.size(); ++i) {
         const Vec3 &a = waypoints_ned[i];
         const Vec3 &b = waypoints_ned[std::min(i + 1, waypoints_ned.size() - 1)];
-        const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
-        // A leg no world reaches along is not walked to its end.
-        const double steps = std::ceil(std::min(length, 100000.0) / kStepM);
-        for (double k = 0.0; k <= steps; k += 1.0) {
-            const double t = steps > 0.0 ? k / steps : 0.0;
-            if (covers(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)) {
-                return true;
+        const double leg[2] = {b[0] - a[0], b[1] - a[1]};
+        for (const GroundGrid &g : grids_) {
+            // The part of the leg inside the grid's rectangle, from t0 to t1; only that is walked.
+            const double lo[2] = {g.north0, g.east0}, hi[2] = {g.north1(), g.east1()};
+            double t0 = 0.0, t1 = 1.0;
+            for (size_t k = 0; k < 2; ++k) {
+                if (leg[k] != 0.0) {
+                    const double in = (lo[k] - a[k]) / leg[k], out = (hi[k] - a[k]) / leg[k];
+                    t0 = std::max(t0, std::min(in, out));
+                    t1 = std::min(t1, std::max(in, out));
+                } else if (a[k] < lo[k] || a[k] > hi[k]) {
+                    t1 = -1.0;
+                }
+            }
+            if (!(t0 <= t1)) {
+                continue;
+            }
+            const double steps = std::ceil((t1 - t0) * std::hypot(leg[0], leg[1]) / kStepM);
+            for (double k = 0.0; k <= steps; k += 1.0) {
+                const double t = steps > 0.0 ? t0 + (t1 - t0) * k / steps : t0;
+                if (covers(a[0] + leg[0] * t, a[1] + leg[1] * t)) {
+                    return true;
+                }
             }
         }
     }
