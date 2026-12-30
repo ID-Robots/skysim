@@ -79,6 +79,8 @@ void test_scanned_ground(const std::filesystem::path &work) {
     std::string err;
     CHECK(skysim::terrain::cook_obj_tile(work / "block.obj", dir / (std::string(scan::kTile) + ".jshape"),
                                          nullptr, &err));
+    // A full disk is a failed cook, not a tile cut short.
+    CHECK(!skysim::terrain::cook_obj_tile(work / "block.obj", "/dev/full", nullptr, &err) && !err.empty());
 
     skysim::core::World w(cfg());
     w.add_ground_plane();

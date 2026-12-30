@@ -57,6 +57,11 @@ bool cook_triangles(const JPH::TriangleList &tris, const std::filesystem::path &
     }
     JPH::StreamOutWrapper stream(out);
     shape_result.Get()->SaveBinaryState(stream);
+    out.close();
+    if (!out) {
+        *error = "cannot write " + jshape_out.string();
+        return false;
+    }
 
     if (result != nullptr) {
         result->triangles = tris.size();
