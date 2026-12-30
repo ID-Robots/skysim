@@ -641,6 +641,7 @@ def check_field(sim: str, still: str, tiles_dir: Path) -> None:
             hits = mission_hits([(10.0, 5.0, 40.0), (10.0, 5.0, -5.0)])
             check(len(hits) == 1 and abs(hits[0][2] - 3.5) < 0.02, f"the field is solid at its height: {hits}")
             check(not mission_hits([(-20.0, 5.0, 12.0), (20.0, 5.0, 12.0)]), "and clear above it")
+            check(not mission_hits([(-400.0, 5.0, 12.0), (400.0, 5.0, 12.0)]), "and to a path that only crosses it")
             rest = drop_on_roof(-8.0, 4.0, 6.0) - 3.0
             check(0.0 < rest < 0.3, f"a drone comes down on the field ({rest:.2f} m above it)")
             with urllib.request.urlopen(f"http://127.0.0.1:{API_PORT}/vehicles", timeout=15) as response:

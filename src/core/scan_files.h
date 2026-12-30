@@ -88,6 +88,8 @@ class GroundMap {
     // The scanned ground's height, metres above z = 0; NaN where the plane is the ground.
     double height(double north, double east) const { return height_but(north, east, grids_.size()); }
     bool covers(double north, double east) const { return !std::isnan(height(north, east)); }
+    // Whether a path of straight legs passes over scanned ground anywhere, looked at every 2 m.
+    bool under_path(const std::vector<Vec3> &waypoints_ned) const;
 
     // Triangles in NED, wound so they face up (relief, flat) or into the air (skirt).
     struct Mesh {

@@ -1211,9 +1211,7 @@ struct App {
                     // tile at all (TASK-4134).
                     const auto &ground = world->ground();
                     result.geometry_available =
-                        streamer->resident_count() > 0 ||
-                        (ground && std::any_of(path->waypoints_ned.begin(), path->waypoints_ned.end(),
-                                               [&](const auto &p) { return ground->covers(p[0], p[1]); }));
+                        streamer->resident_count() > 0 || (ground && ground->under_path(path->waypoints_ned));
                 }
 
                 if (world) {

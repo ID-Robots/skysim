@@ -311,6 +311,24 @@ std::shared_ptr<const GroundMap> GroundMap::load(const std::filesystem::path &di
     return grids.empty() ? nullptr : std::make_shared<const GroundMap>(std::move(grids));
 }
 
+bool GroundMap::under_path(const std::vector<Vec3> &waypoints_ned) const {
+    static constexpr double kStepM = 2.0;
+    for (size_t i = 0; i < waypoints_ned.size(); ++i) {
+        const Vec3 &a = waypoints_ned[i];
+        const Vec3 &b = waypoints_ned[std::min(i + 1, waypoints_ned.size() - 1)];
+        const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
+        // A leg no world reaches along is not walked to its end.
+        const double steps = std::ceil(std::min(length, 100000.0) / kStepM);
+        for (double k = 0.0; k <= steps; k += 1.0) {
+            const double t = steps > 0.0 ? k / steps : 0.0;
+            if (covers(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 double GroundMap::height_but(double north, double east, size_t skip) const {
     for (size_t g = 0; g < grids_.size(); ++g) {
         if (g != skip) {

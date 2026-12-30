@@ -76,8 +76,8 @@ def skysim(sim: str, tiles: str, log) -> subprocess.Popen:
          "--straggler-timeout", "10"], stdout=log, stderr=subprocess.STDOUT)
 
 
-def picture(path: str, frames: str | None, name: str):
-    """A JPEG from skysim, as grey; kept under `frames` as `name` when asked to."""
+def picture(path: str, frames: str | None, name: str, flags: int = dms.cv2.IMREAD_GRAYSCALE):
+    """A JPEG from skysim, as grey unless told otherwise; kept under `frames` as `name` when asked to."""
     for _ in range(5):  # a cold frame can outlast camera.jpg's wait: ask again
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{API_PORT}{path}", timeout=60) as resp:
@@ -90,7 +90,7 @@ def picture(path: str, frames: str | None, name: str):
     if frames:
         with open(os.path.join(frames, name), "wb") as fh:
             fh.write(data)
-    image = dms.cv2.imdecode(dms.np.frombuffer(data, dms.np.uint8), dms.cv2.IMREAD_GRAYSCALE)
+    image = dms.cv2.imdecode(dms.np.frombuffer(data, dms.np.uint8), flags)
     return image
 
 
@@ -196,8 +196,10 @@ def over_a_scan(args: argparse.Namespace, work: str) -> None:
         for seen in dock_seen(args.frames, "scan_10m", (228, 11)):
             check(seen["centre"] is not None, f"{seen['kind']} decodes the dock on it: {seen['ids']}{seen['note']}")
         for path in (f"/instances/{INSTANCE}/camera.jpg", f"/instances/{INSTANCE}/still.jpg?gimbal=1"):
-            with urllib.request.urlopen(f"http://127.0.0.1:{API_PORT}{path}", timeout=60) as resp:
-                image = dms.cv2.imdecode(dms.np.frombuffer(resp.read(), dms.np.uint8), dms.cv2.IMREAD_COLOR)
+            image = picture(path, None, "", dms.cv2.IMREAD_COLOR)
+            if image is None:
+                check(False, f"{path}: a picture of the photo beside the dock")
+                continue
             h, w = image.shape[:2]
             beside = image[h // 2 - 10:h // 2 + 10, w // 4 - 10:w // 4 + 10].reshape(-1, 3).mean(axis=0)
             check(max(abs(beside - SCAN_PHOTO_BGR)) < 12, f"{path}: the photo beside the dock ({beside.round()})")
