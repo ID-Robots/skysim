@@ -4,8 +4,8 @@
 
 A made-up yard stands in for a survey: sloping ground with a mound, across the corner of four
 tiles; an 8 m box building; and the faults a reconstruction has: a spike and a hole in the ground,
-a loose piece in the air and one under the ground, a centimetre of noise on the walls. It is one GLB of six primitives on
-four texture pages (JPEG and PNG, 2.5 to 20 cm per texel) and a plain colour. With DracoPy
+a loose piece in the air, one under the ground and one 30 km away, a centimetre of noise on the walls. It
+is one GLB of six primitives on four texture pages (JPEG and PNG, 2.5 to 20 cm per texel) and a plain colour. With DracoPy
 installed one of the primitives is Draco-compressed. tools/cooker/scan_world.py cooks it, and:
 
   * the .visual files show the source's colours at known points on every mip level, at the asked
@@ -72,6 +72,7 @@ HOLE = (28, 32, -16, -12)
 PATCH = (-12, -8, -20, -18)  # 16 triangles of ground on a page of their own
 LOOSE = (-27.0, -22.0, -20.0, -16.0, 12.0)  # west, east, south, north, height: 40 triangles
 SUNK = (-6.0, -1.0, 6.0, 10.0, -5.0)  # the same under the ground, where it would pull the grid down
+FAR = (30000.0, 30005.0, -20.0, -16.0, 13.0)  # and 30 km away, where the grid would have to reach it
 HALLS = ((-20, 4, 7.0), (4, 26, 9.0))  # west, east, roof; both from HALLS_SOUTH to HALLS_NORTH
 HALLS_SOUTH, HALLS_NORTH, YARD_SOUTH = -48, 12, -40  # the halls' end sticks out of the scanned yard
 # Low skylights a sample or two inside the end, where a filter that stops at the yard's rim draws its line.
@@ -239,7 +240,7 @@ def yard() -> tuple[list[Primitive], list[tuple[str, np.ndarray]]]:
     )
     # ... and these are two, whatever their page: they take a corner of the building's.
     loose = Primitive(3)
-    for w, e, s, n, height in (LOOSE, SUNK):
+    for w, e, s, n, height in (LOOSE, SUNK, FAR):
 
         def at(i: int, j: int, w=w, e=e, s=s, n=n, height=height) -> tuple[float, float, float]:
             return w + (e - w) * i / 5, s + (n - s) * j / 4, height
@@ -494,7 +495,7 @@ def wall_points(inset: float) -> list[tuple[str, tuple[float, float, float], tup
 
 def check_visual(tiles: dict[str, Visual], zero: float, source_triangles: int) -> None:
     total = sum(len(v.tris) for v in tiles.values())
-    check(total == source_triangles - 80, f"every triangle but the loose pieces' 80 is there ({total})")
+    check(total == source_triangles - 120, f"every triangle but the loose pieces' 120 is there ({total})")
     corners = np.concatenate([v.corners for v in tiles.values()])
     loose = (corners[..., 2] > LOOSE[4] - zero - 1.0) | (corners[..., 2] < SUNK[4] - zero + 1.0)
     check(not loose.any(), "no loose piece in the visual mesh")

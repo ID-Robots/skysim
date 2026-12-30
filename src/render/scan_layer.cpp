@@ -182,7 +182,7 @@ std::shared_ptr<const ScanLayer> ScanLayer::load(const std::filesystem::path &ti
             }
         }
     }
-    return layer->clusters_.empty() && !layer->ground_ ? nullptr : layer;
+    return layer->clusters_.empty() && (!layer->ground_ || layer->ground_->grids().empty()) ? nullptr : layer;
 }
 
 size_t ScanLayer::photo_bytes() const {

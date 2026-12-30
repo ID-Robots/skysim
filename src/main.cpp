@@ -1670,8 +1670,14 @@ int main(int argc, char **argv) {
     std::shared_ptr<const skysim::render::RasterScene> render_scene;
     size_t render_tiles = 0;
     if (opt.camera_fps > 0.0 || stills_on) {
-        render_scene = skysim::render::load_scene(opt.tiles, opt.texture_seed, &render_tiles,
-                                                  app.world ? app.world->ground() : nullptr);
+        // The ground the physics stands on. Where it has none, neither has the picture: an empty map,
+        // for a null one would have the scene read the files itself.
+        auto ground = app.world ? app.world->ground() : nullptr;
+        if (app.world && !ground) {
+            ground = std::make_shared<const skysim::core::GroundMap>(std::vector<skysim::core::GroundGrid>{});
+        }
+        render_scene =
+            skysim::render::load_scene(opt.tiles, opt.texture_seed, &render_tiles, std::move(ground));
         std::printf(
             "skysim: render scene has %zu tile(s), %zu triangle(s), %zu building(s), texture seed %u\n",
             render_tiles, render_scene->triangle_count(), render_scene->building_count(), opt.texture_seed);

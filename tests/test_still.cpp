@@ -1247,6 +1247,10 @@ void test_survey_scan() {
     world.add_ground_plane();
     CHECK(world.load_ground(dir) == 1 && world.load_tiles(dir) == 1);
     const auto solid = render::load_scene(dir.string(), 1, nullptr, world.ground());
+    CHECK(solid->ground_height(10.0, 10.0) == world.ground_height(10.0, 10.0));
+    // The physics took none of it (an empty map): the picture's ground is flat too.
+    const auto none = std::make_shared<const skysim::core::GroundMap>(std::vector<skysim::core::GroundGrid>{});
+    CHECK(render::load_scene(dir.string(), 1, nullptr, none)->ground_height(10.0, 10.0) == 0.0);
     render::CameraConfig cam;
     cam.width = 160;
     cam.height = 90;

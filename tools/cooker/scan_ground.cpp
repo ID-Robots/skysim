@@ -327,11 +327,15 @@ GroundGrid ground_grid(const Mesh &mesh, double tile_size) {
     out.per_tile = std::max(1, static_cast<int>(std::lround(tile_size / kStepM)));
     out.step = tile_size / out.per_tile;
     double lo[2] = {HUGE_VAL, HUGE_VAL}, hi[2] = {-HUGE_VAL, -HUGE_VAL};
-    for (const Vec3 &p : mesh.verts) {
-        lo[0] = std::min(lo[0], p.y);
-        hi[0] = std::max(hi[0], p.y);
-        lo[1] = std::min(lo[1], p.x);
-        hi[1] = std::max(hi[1], p.x);
+    // Over the triangles: a dropped loose piece's vertices are still in the mesh.
+    for (const Tri &t : mesh.tris) {
+        for (const auto v : t) {
+            const Vec3 &p = mesh.verts[v];
+            lo[0] = std::min(lo[0], p.y);
+            hi[0] = std::max(hi[0], p.y);
+            lo[1] = std::min(lo[1], p.x);
+            hi[1] = std::max(hi[1], p.x);
+        }
     }
     // Whole tiles, both edges: a tile's last row is its neighbour's first.
     int first[2], count[2];
