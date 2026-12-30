@@ -237,7 +237,7 @@ int main() {
 
         // TASK-2750: where the vehicle starts. Both numbers or neither; null is absent.
         for (const char *good : {R"({"start_north_m":-122.5,"start_east_m":40})",
-                                 R"({"start_north_m":1900,"start_east_m":-1900})",
+                                 R"({"start_north_m":3900,"start_east_m":-3900})",
                                  R"({"start_north_m":null,"start_east_m":null})"}) {
             auto r = client.Post("/vehicles", good, "application/json");
             CHECK(r && r->status == 200);
@@ -247,7 +247,7 @@ int main() {
         const size_t placed = spawns.load();
         for (const char *bad :
              {R"({"start_north_m":5})", R"({"start_east_m":5})", R"({"start_north_m":5,"start_east_m":null})",
-              R"({"start_north_m":1900.1,"start_east_m":0})", R"({"start_north_m":0,"start_east_m":-1900.1})",
+              R"({"start_north_m":3900.1,"start_east_m":0})", R"({"start_north_m":0,"start_east_m":-3900.1})",
               R"({"start_north_m":"5","start_east_m":5})", R"({"start_north_m":5,"start_east_m":true})"}) {
             auto r = client.Post("/vehicles", bad, "application/json");
             CHECK(r && r->status == 400 &&

@@ -341,8 +341,9 @@ World::World(const WorldConfig &cfg) : impl_(std::make_unique<Impl>()), dt_s_(cf
 World::~World() = default;
 
 void World::add_ground_plane() {
-    // 4 km x 4 km slab whose top face is NED z = 0.
-    JPH::BoxShapeSettings shape_settings(JPH::Vec3(2000.0f, 1.0f, 2000.0f));
+    // A square slab whose top face is NED z = 0.
+    static constexpr auto kHalf = static_cast<float>(kGroundHalfM);
+    JPH::BoxShapeSettings shape_settings(JPH::Vec3(kHalf, 1.0f, kHalf));
     auto shape = shape_settings.Create();
     JPH::BodyCreationSettings s(shape.Get(), JPH::RVec3(0.0f, -1.0f, 0.0f), JPH::Quat::sIdentity(),
                                 JPH::EMotionType::Static, object_layers::kStatic);
@@ -380,7 +381,7 @@ namespace {
 // The ground slab without the rectangles of the scanned grids: boxes over what is left of it, their
 // tops at z = 0 as the whole slab's. (Inside a grid's rectangle, GroundMap::flat closes the plane.)
 void cut_slab(const GroundMap &ground, JPH::StaticCompoundShapeSettings &slab) {
-    static constexpr double kHalf = 2000.0;
+    static constexpr double kHalf = World::kGroundHalfM;
     // Neighbouring grids meet to within what their origins and steps round off: a millimetre's grid
     // makes one line of the two.
     const auto snap = [](double v) { return std::clamp(std::round(v * 1000.0) / 1000.0, -kHalf, kHalf); };

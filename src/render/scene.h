@@ -26,8 +26,8 @@ class ScanLayer; // render/scan_layer.h
 // how it is textured, and a grid for casting shadow rays through it. Built once, read-only
 // afterwards, so any number of render threads can share one.
 //
-// The ground is not in here as triangles. The physics ground is a 4 km slab, and two
-// triangles 4 km across are the worst thing to feed a rasteriser — one corner behind the
+// The ground is not in here as triangles. The physics ground is an 8 km slab, and two
+// triangles 8 km across are the worst thing to feed a rasteriser — one corner behind the
 // camera and the whole ground used to vanish. Renderers intersect the plane NED z = 0
 // analytically instead, which also means there is ground to draw where no tile is loaded.
 class RasterScene {

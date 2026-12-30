@@ -73,6 +73,9 @@ class World {
     World(const World &) = delete;
     World &operator=(const World &) = delete;
 
+    // The flat ground reaches this far from the origin, north, south, east and west.
+    static constexpr double kGroundHalfM = 4000.0;
+
     // Static environment (add at startup / tick boundaries only).
     void add_ground_plane();                             // flat ground at NED z = 0
     size_t load_tiles(const std::filesystem::path &dir); // load ALL tiles (tests, replay)

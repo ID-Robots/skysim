@@ -1132,7 +1132,7 @@ ControlServer::ControlServer(const std::string &bind_addr, int port, CommandQueu
             };
             if (!usable(north) || !usable(east)) {
                 reply_error(res, 400,
-                            "start_north_m and start_east_m must both be numbers between -1900 and 1900");
+                            "start_north_m and start_east_m must both be numbers between -3900 and 3900");
                 return;
             }
             cmd.request.start = core::NorthEast{north->number, east->number};
