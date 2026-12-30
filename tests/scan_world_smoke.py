@@ -246,6 +246,12 @@ def yard() -> tuple[list[Primitive], list[tuple[str, np.ndarray]]]:
             return w + (e - w) * i / 5, s + (n - s) * j / 4, height
 
         loose.grid(at, lambda i, j: (645 + i, 10 - j), 5, 4)
+    # A sliver on two of the ground's corners: no surface to speak of, and a large part of the page.
+    a, c = ((x, 0.0, float(ground_z(x, 0.0))) for x in (-10.0, -9.0))
+    corner = len(loose.verts)
+    loose.verts += [a, c, (-9.5, 1e-7, (a[2] + c[2]) / 2)]
+    loose.uv += [(0.0, 0.0), (3000.0, 0.0), (0.0, 3000.0)]
+    loose.faces.append((corner, corner + 1, corner + 2))
     pages[3] = ("png", np.hstack([wall_page, np.full((len(wall_page), 12, 3), LOOSE_BGR, np.uint8)]))
     return [*prims, patch, loose], pages
 

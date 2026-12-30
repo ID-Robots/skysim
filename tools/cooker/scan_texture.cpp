@@ -33,6 +33,9 @@ namespace {
 
 constexpr int kPageSide = 4096;
 constexpr double kCoarsestCm = 80.0; // the last mip level's texel, about
+// How far a patch is scaled down at most. A sliver with next to no surface would ask for next to nothing,
+// and the window of source texels behind one new texel would have no end.
+constexpr double kLeastScale = 1.0 / 64.0;
 // Over 90, stb writes full-resolution colour: halved, it would run from piece to piece.
 constexpr int kJpegQuality = 92;
 
@@ -178,7 +181,7 @@ class Texturer {
                 chart_texels += source_texels(t);
             }
             const double cm = texel_cm(chart_area, chart_texels);
-            chart.scale = cm > 0.0 ? std::min(1.0, cm / scan_.texel_cm) : 1.0;
+            chart.scale = cm > 0.0 ? std::clamp(cm / scan_.texel_cm, kLeastScale, 1.0) : 1.0;
             area += chart_area;
             texels += chart_texels;
         }
