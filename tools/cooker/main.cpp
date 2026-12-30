@@ -1,17 +1,20 @@
 // tile_cooker: OBJ tiles (map-frame ENU, outward winding) -> Jolt MeshShape .jshape files
 // + index.json (AABBs in NED). Pre-step for demo/scanned-city maps: tools/cooker/pretile.py.
+// With --scan, also a textured survey scan's three layers (docs/SCAN_WORLD.md); that call is
+// tools/cooker/scan_world.py's.
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#include "scan_cook.h"
 #include "terrain/cook.h"
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::fprintf(stderr,
-                     "usage: tile_cooker <out_dir> [--anchor lat,lon,alt] <tile1.obj> [tile2.obj ...]\n");
+        std::fprintf(stderr, "usage: tile_cooker <out_dir> [--anchor lat,lon,alt] [--scan work] <tile1.obj> "
+                             "[tile2.obj ...]\n");
         return 2;
     }
     const std::filesystem::path out_dir = argv[1];
@@ -31,7 +34,12 @@ int main(int argc, char **argv) {
         have_anchor = true;
         first_obj = 4;
     }
-    if (first_obj >= argc) {
+    std::filesystem::path scan;
+    if (first_obj + 1 < argc && std::string(argv[first_obj]) == "--scan") {
+        scan = argv[first_obj + 1];
+        first_obj += 2;
+    }
+    if (first_obj >= argc && scan.empty()) {
         std::fprintf(stderr, "tile_cooker: no input tiles\n");
         return 2;
     }
@@ -39,13 +47,14 @@ int main(int argc, char **argv) {
     // Remove products of previous cooks: a stale .jshape from a removed input would be
     // silently loaded by the sim as phantom geometry.
     for (const auto &entry : std::filesystem::directory_iterator(out_dir)) {
-        if (entry.path().extension() == ".jshape" || entry.path().filename() == "index.json") {
+        const std::string name = entry.path().filename().string(), ext = entry.path().extension().string();
+        const bool layer = name.rfind("scan_", 0) == 0 && (ext == ".visual" || ext == ".ground");
+        if (ext == ".jshape" || name == "index.json" || name == "scans.json" || layer) {
             std::filesystem::remove(entry.path());
         }
     }
 
-    std::string index; // one JSON object per tile entry, assembled by hand (no JSON dep)
-    size_t total_tris = 0;
+    std::vector<skysim::cooker::CookedTile> tiles;
     for (int i = first_obj; i < argc; ++i) {
         const std::filesystem::path obj = argv[i];
         const std::filesystem::path out = out_dir / (obj.stem().string() + ".jshape");
@@ -55,15 +64,29 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "tile_cooker: %s\n", err.c_str());
             return 1;
         }
+        std::printf("cooked %s -> %s (%zu tris)\n", obj.c_str(), out.c_str(), res.triangles);
+        tiles.push_back({out.filename().string(), res});
+    }
+    if (!scan.empty()) {
+        try {
+            skysim::cooker::cook_scan(scan, out_dir, &tiles);
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "tile_cooker: %s\n", e.what());
+            return 1;
+        }
+    }
+
+    std::string index; // one JSON object per tile entry, assembled by hand (no JSON dep)
+    size_t total_tris = 0;
+    for (const auto &[file, res] : tiles) {
         char entry[512];
         std::snprintf(entry, sizeof(entry),
                       "    {\"file\":\"%s\",\"triangles\":%zu,"
                       "\"aabb_min_ned\":[%.3f,%.3f,%.3f],\"aabb_max_ned\":[%.3f,%.3f,%.3f]}",
-                      out.filename().c_str(), res.triangles, res.aabb_min_ned[0], res.aabb_min_ned[1],
+                      file.c_str(), res.triangles, res.aabb_min_ned[0], res.aabb_min_ned[1],
                       res.aabb_min_ned[2], res.aabb_max_ned[0], res.aabb_max_ned[1], res.aabb_max_ned[2]);
         index += (index.empty() ? std::string() : std::string(",\n")) + entry;
         total_tris += res.triangles;
-        std::printf("cooked %s -> %s (%zu tris)\n", obj.c_str(), out.c_str(), res.triangles);
     }
 
     FILE *f = std::fopen((out_dir / "index.json").c_str(), "w");
@@ -80,7 +103,6 @@ int main(int argc, char **argv) {
     }
     std::fprintf(f, "  \"tiles\": [\n%s\n  ]\n}\n", index.c_str());
     std::fclose(f);
-    std::printf("tile_cooker: %zu tile(s), %zu triangles total\n", static_cast<size_t>(argc - first_obj),
-                total_tris);
+    std::printf("tile_cooker: %zu tile(s), %zu triangles total\n", tiles.size(), total_tris);
     return 0;
 }

@@ -1,5 +1,6 @@
 #include "render/renderer.h"
 
+#include "render/scan_layer.h"
 #include "render/shading.h"
 
 #include <algorithm>
@@ -48,7 +49,6 @@ void Renderer::render_rows(const core::World &world, const Camera &camera, uint3
         return s;
     }();
     const RasterScene &scene = appearance_ != nullptr ? *appearance_ : kEmpty;
-    const Vec3 sun = sun_direction();
 
     for (int y = row_begin; y < row_end; ++y) {
         for (int x = 0; x < cfg_.width; ++x) {
@@ -63,8 +63,14 @@ void Renderer::render_rows(const core::World &world, const Camera &camera, uint3
                 ground_dist = height / dir[2];
             }
 
+            // Not where a scan has its own ground (TASK-4134): the plane is not there, and the ray
+            // goes on to the scanned ground, which the world holds.
+            const auto scanned = [&](double d) {
+                return scene.scan() != nullptr && scene.scan()->covers(camera.position()[0] + dir[0] * d,
+                                                                       camera.position()[1] + dir[1] * d);
+            };
             double cast_dist = cfg_.max_range_m;
-            if (ground_dist > 0.0 && ground_dist < cast_dist) {
+            if (ground_dist > 0.0 && ground_dist < cast_dist && !scanned(ground_dist)) {
                 cast_dist = ground_dist;
             }
 
@@ -96,17 +102,15 @@ void Renderer::render_rows(const core::World &world, const Camera &camera, uint3
                 const int tri = hit.is_ground ? -1 : scene.find_triangle(p);
                 what = hit.is_ground ? kSurfaceGround : (tri >= 0 ? tri : kSurfaceUnknown);
                 if (hit.is_ground) {
-                    p[2] = 0.0;
+                    if (!scanned(d)) {
+                        p[2] = 0.0;
+                    }
                     scene.lit_colour(-1, p, footprint, colour);
                 } else if (tri >= 0) {
                     scene.lit_colour(tri, p, footprint, colour);
                 } else {
-                    // A building the appearance scene does not know: plain, sun-lit grey.
-                    const double lambert = std::fabs(hit.normal_ned[0] * sun[0] + hit.normal_ned[1] * sun[1] +
-                                                     hit.normal_ned[2] * sun[2]);
-                    for (int c = 0; c < 3; ++c) {
-                        colour[c] = 0.6 * (kSkyLight[c] + kSunLight[c] * lambert);
-                    }
+                    // A building the appearance scene does not know, or another vehicle.
+                    plain_grey(hit.normal_ned, colour);
                 }
                 const double haze = haze_at(hit.distance, cfg_.max_range_m, cfg_.haze_start);
                 for (int c = 0; c < 3; ++c) {

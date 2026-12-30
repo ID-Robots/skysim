@@ -23,6 +23,8 @@
 
 namespace skysim::render {
 
+class ScanLayer; // render/scan_layer.h
+
 // Albedo of the marker's black and white, a matte print: white 0.80 lit by the scene's sun and
 // sky (render/shading.h) is about 205 of 255 and black about 8 — well clear of clipping, and a
 // contrast a detector's threshold has no trouble with.
@@ -119,7 +121,9 @@ inline std::vector<core::ClearSquare> dock_clearings(const GroundMarkers *marker
 class MarkerView {
   public:
     MarkerView() = default;
-    MarkerView(const GroundMarkers *markers, const Camera &camera);
+    // `scan`, in a world with a survey scan (TASK-4134), gives the ground each marker lies on: the
+    // scanned ground's height at its centre, where the plate lies flat.
+    MarkerView(const GroundMarkers *markers, const Camera &camera, const ScanLayer *scan = nullptr);
 
     bool empty() const { return visible_.empty(); }
     size_t size() const { return visible_.size(); }
@@ -128,12 +132,19 @@ class MarkerView {
     // a marker's plate covers (0..1), and the plate's albedo there. 0 when no plate is under it.
     double albedo(int x, int y, double north_m, double east_m, double footprint_m, double &albedo) const;
 
-  private:
+    // One marker in shot. `down_m`: the level its plate lies at (NED), 0 without a scan.
     struct Visible {
         const MarkerTexture *texture;
         DockPose pose;
         int x0, x1, y0, y1; // inclusive screen box
+        double down_m;
+
+        // albedo() for this marker alone, the pixel's point being on its plate's level.
+        double plate(double north_m, double east_m, double footprint_m, double &albedo) const;
     };
+    const std::vector<Visible> &visible() const { return visible_; }
+
+  private:
     std::vector<Visible> visible_;
     std::vector<std::shared_ptr<const MarkerTexture>> textures_; // kept alive for the frame
 };

@@ -4,6 +4,7 @@
 #include "render/camera.h"
 #include "render/dock_marker.h"
 #include "render/image.h"
+#include "render/raster.h"
 #include "render/scene.h"
 #include "render/still_request.h"
 
@@ -49,7 +50,8 @@ Quat still_attitude(const StillPose &pose, const StillRequest &req, CameraAngles
 Image render_still(const RasterScene &scene, const Vec3 &position_ned, const Quat &camera_quat,
                    const StillRequest &req, core::ThreadPool *pool, bool caller_runs = true,
                    std::vector<int32_t> *surface = nullptr, const GroundMarkers *markers = nullptr,
-                   const GroundMarkers *clear_around = nullptr);
+                   const GroundMarkers *clear_around = nullptr,
+                   const std::vector<VehicleBox> *vehicles = nullptr);
 
 // Lower the calling thread's scheduling priority (nice +10). Background render workers call
 // it so that, on a box short of cores, the physics tick wins every contest for a CPU.
@@ -105,11 +107,14 @@ class StillService {
     // Takes a slot for the length of the render; kBusy when there is none. `markers`: the dock
     // markers on the ground (render/dock_marker.h), drawn like the pilot camera draws them — for a
     // vehicle's still, the docks its own cameras see (DockBoard::seen_by). `clear_around`: every
-    // dock, which no building stands on (DockBoard::markers, TASK-3069).
+    // dock, which no building stands on (DockBoard::markers, TASK-3069). `vehicles`: the other ones,
+    // which a scan's picture shows (Rasterizer::render, TASK-4134).
     StillFrame render(const StillPose &pose, const StillRequest &req, const GroundMarkers *markers = nullptr,
-                      const GroundMarkers *clear_around = nullptr);
+                      const GroundMarkers *clear_around = nullptr,
+                      const std::vector<VehicleBox> *vehicles = nullptr);
     StillFrame render(Lease &lease, const StillPose &pose, const StillRequest &req,
-                      const GroundMarkers *markers = nullptr, const GroundMarkers *clear_around = nullptr);
+                      const GroundMarkers *markers = nullptr, const GroundMarkers *clear_around = nullptr,
+                      const std::vector<VehicleBox> *vehicles = nullptr);
 
   private:
     void release(int slot);

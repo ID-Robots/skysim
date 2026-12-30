@@ -89,6 +89,7 @@ import re
 import struct
 import sys
 import zipfile
+import zlib
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -316,9 +317,9 @@ def _multiply(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(sum(a[k * 4 + row] * b[col * 4 + k] for k in range(4)) for col in range(4) for row in range(4))
 
 
-def _accessor(doc: dict, binary: bytes, index: int) -> array:
+def _accessor(doc: dict, binary: bytes, index: int, normalized: bool = False) -> array:
     acc = doc["accessors"][index]
-    if "sparse" in acc or acc.get("normalized"):
+    if "sparse" in acc or (acc.get("normalized") and not normalized):
         raise ScanError("GLB: sparse or normalized (quantized) accessors are not supported")
     if acc["componentType"] not in _COMPONENTS or acc["type"] not in _WIDTHS:
         raise ScanError(f"GLB: accessor type {acc['componentType']}/{acc['type']} not supported")
@@ -346,10 +347,79 @@ def _accessor(doc: dict, binary: bytes, index: int) -> array:
     return out
 
 
-def read_glb(data: bytes) -> tuple[list[Vec3], list[Tri], dict]:
+@dataclass
+class Texture:
+    """A GLB's photo texture, for scan_world.py: where each vertex and face lies on which page."""
+
+    uv: array = field(default_factory=lambda: array("f"))  # u, v per vertex, v from the top
+    page_of: array = field(default_factory=lambda: array("I"))  # per face
+    pages: list[bytes] = field(default_factory=list)  # JPEG or PNG, as in the file
+    textured: bool = False  # any primitive has a texture at all
+    _known: dict = field(default_factory=dict)  # image index or flat colour -> page
+
+    def _page(self, key: object, image: bytes) -> int:
+        if key not in self._known:
+            self._known[key] = len(self.pages)
+            self.pages.append(image)
+        return self._known[key]
+
+    def add(self, doc: dict, binary: bytes, prim: dict, draco_uv: list[float] | None, verts: int, faces: int) -> None:
+        """One primitive's ``verts`` vertices and ``faces`` faces, in the order read_glb keeps them."""
+        material = doc["materials"][prim["material"]] if "material" in prim else {}
+        pbr = material.get("pbrMetallicRoughness") or {}
+        base = pbr.get("baseColorTexture")
+        if base is None:  # one colour (linear in the file, sRGB on the page)
+            linear = [min(max(float(c), 0.0), 1.0) for c in (pbr.get("baseColorFactor") or (1, 1, 1))[:3]]
+            rgb = bytes(round(255 * (12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055)) for c in linear)
+            self.page_of.extend([self._page(rgb, _png_of(rgb))] * faces)
+            self.uv.extend([0.5] * (2 * verts))
+            return
+        if "KHR_texture_transform" in (base.get("extensions") or {}):
+            raise ScanError("GLB: KHR_texture_transform is not supported")
+        source = doc["textures"][base["index"]].get("source")
+        image = doc["images"][source] if source is not None else {}
+        if "bufferView" not in image or image.get("mimeType") not in ("image/jpeg", "image/png"):
+            raise ScanError("GLB: a texture must be a JPEG or PNG inside the file")
+        name = f"TEXCOORD_{base.get('texCoord', 0)}"
+        if draco_uv is not None:
+            uv: array | list[float] = draco_uv
+        elif name in prim["attributes"]:
+            at = doc["accessors"][prim["attributes"][name]]
+            top = {5126: 1.0, 5121: 255.0, 5123: 65535.0}.get(at.get("componentType"))
+            if at.get("type") != "VEC2" or top is None or (top != 1.0 and not at.get("normalized")):
+                raise ScanError(f"GLB: {name} must be VEC2, float or normalized unsigned")
+            uv = _accessor(doc, binary, prim["attributes"][name], normalized=True)
+            if top != 1.0:
+                uv = array("f", (v / top for v in uv))
+        else:
+            uv = []
+        if len(uv) != 2 * verts:
+            raise ScanError(f"GLB: a textured primitive without a {name} for every vertex")
+        if not all(map(math.isfinite, uv)):
+            raise ScanError(f"GLB: {name} holds values that are not numbers")
+        view = doc["bufferViews"][image["bufferView"]]
+        start = int(view.get("byteOffset", 0))
+        self.uv.extend(uv)
+        self.page_of.extend([self._page(source, binary[start : start + int(view["byteLength"])])] * faces)
+        self.textured = True
+
+
+def _png_of(rgb: bytes) -> bytes:
+    """A PNG of one pixel."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        chunk(kind, body) for kind, body in ((b"IHDR", header), (b"IDAT", zlib.compress(b"\0" + rgb)), (b"IEND", b""))
+    )
+
+
+def read_glb(data: bytes, texture: Texture | None = None) -> tuple[list[Vec3], list[Tri], dict]:
     """Every triangle a GLB's default scene draws, node transforms baked in.
 
-    Returns (vertices, faces, top-level extensions)."""
+    Returns (vertices, faces, top-level extensions), and fills in ``texture`` when one is given."""
     if len(data) < 12:
         raise ScanError("GLB: too short")
     magic, version, length = struct.unpack_from("<4sII", data, 0)
@@ -400,8 +470,9 @@ def read_glb(data: bytes) -> tuple[list[Vec3], list[Tri], dict]:
             if mode != 4:
                 continue  # points / lines: nothing to collide with
             draco = (prim.get("extensions") or {}).get("KHR_draco_mesh_compression")
+            draco_uv = None
             if draco:
-                positions, indices = _draco(doc, binary, draco)
+                positions, indices, draco_uv = _draco(doc, binary, draco)
             else:
                 at = doc["accessors"][prim["attributes"]["POSITION"]]
                 if at.get("type") != "VEC3" or at.get("componentType") != 5126:
@@ -433,21 +504,29 @@ def read_glb(data: bytes) -> tuple[list[Vec3], list[Tri], dict]:
                     raise ScanError("GLB: a triangle index points past its vertices")
                 # A mirroring node flips which side glTF shows: keep the same side outward.
                 faces.append((base + a, base + c, base + b) if det < 0 else (base + a, base + b, base + c))
+            if texture is not None:
+                texture.add(doc, binary, prim, draco_uv, nverts, len(indices) // 3)
     return verts, faces, doc.get("extensions") or {}
 
 
-def _draco(doc: dict, binary: bytes, ext: dict) -> tuple[list[float], list[int]]:
+def _draco(doc: dict, binary: bytes, ext: dict) -> tuple[list[float], list[int], list[float]]:
+    """(positions, indices, texture coordinates or nothing) of a compressed primitive."""
     try:
         import DracoPy  # type: ignore[import-not-found]  # optional
     except ImportError:
         raise ScanError(
-            "GLB is Draco-compressed: install DracoPy, or pass the ODM OBJ "
+            "GLB is Draco-compressed: install DracoPy and numpy, or pass the ODM OBJ "
             "(odm_texturing/odm_textured_model_geo.obj) or the gateway's model_map.glb"
         ) from None
     view = doc["bufferViews"][ext["bufferView"]]
     start = int(view.get("byteOffset", 0))
     mesh = DracoPy.decode(binary[start : start + int(view["byteLength"])])
-    return [float(v) for v in list(mesh.points.reshape(-1))], [int(v) for v in list(mesh.faces.reshape(-1))]
+    uv = getattr(mesh, "tex_coord", None)
+    return (
+        mesh.points.reshape(-1).tolist(),
+        mesh.faces.reshape(-1).tolist(),
+        uv.reshape(-1).tolist() if uv is not None else [],
+    )
 
 
 @dataclass
@@ -458,12 +537,14 @@ class Scan:
     verts: list[Vec3]
     faces: list[Tri]
     georef: Georef
+    texture: Texture | None = None  # when asked for, and the model has one
 
 
-def _model_bytes(path: Path) -> tuple[str, bytes, str | None]:
+def _model_bytes(path: Path, glb_first: bool = False) -> tuple[str, bytes, str | None]:
     """(model name, model bytes, coords.txt text or None) for a project dir, zip or model file."""
+    models = sorted(ODM_MODELS, key=lambda rel: glb_first and not rel.endswith(".glb"))
     if path.is_dir():
-        for rel in ODM_MODELS:
+        for rel in models:
             if (path / rel).is_file():
                 coords = path / ODM_COORDS
                 return str(path / rel), (path / rel).read_bytes(), coords.read_text() if coords.is_file() else None
@@ -471,7 +552,7 @@ def _model_bytes(path: Path) -> tuple[str, bytes, str | None]:
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as bundle:
             names = set(bundle.namelist())
-            for rel in ODM_MODELS:
+            for rel in models:
                 if rel in names:
                     coords = bundle.read(ODM_COORDS).decode(errors="replace") if ODM_COORDS in names else None
                     return f"{path}:{rel}", bundle.read(rel), coords
@@ -484,8 +565,10 @@ def _model_bytes(path: Path) -> tuple[str, bytes, str | None]:
     raise ScanError(f"{path}: not an ODM project directory, all.zip, .obj or .glb")
 
 
-def load_scan(spec: str) -> Scan:
-    """``PATH``, ``PATH@LAT,LON`` or ``PATH@LAT,LON,ZONE`` (see the module docstring)."""
+def load_scan(spec: str, with_texture: bool = False) -> Scan:
+    """``PATH``, ``PATH@LAT,LON`` or ``PATH@LAT,LON,ZONE`` (see the module docstring). Asked for the
+    texture too, a project with both an OBJ and a GLB is read from the GLB, which holds its pages."""
+    texture = Texture() if with_texture else None
     origin = None
     zone: tuple[int, bool] | None = None
     match = re.fullmatch(r"(.+)@\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*(\d{1,2})\s*([NSns])\s*)?", spec)
@@ -497,9 +580,9 @@ def load_scan(spec: str) -> Scan:
             zone = int(match.group(4)), match.group(5).upper() == "N"
             if not 1 <= zone[0] <= 60:
                 raise ScanError(f"{spec}: UTM zone {zone[0]} does not exist")
-    name, data, coords = _model_bytes(Path(spec))
+    name, data, coords = _model_bytes(Path(spec), glb_first=with_texture)
     if data[:4] == b"glTF":
-        verts, faces, extensions = read_glb(data)
+        verts, faces, extensions = read_glb(data, texture)
         centre = (extensions.get("CESIUM_RTC") or {}).get("center")
         centre = tuple(float(c) for c in centre[:2]) if centre and len(centre) >= 2 else None
     else:
@@ -538,7 +621,7 @@ def load_scan(spec: str) -> Scan:
         raise ScanError(f"{name}: no triangles")
     if not all(math.isfinite(c) for v in verts for c in v):
         raise ScanError(f"{name}: vertices that are not numbers")
-    return Scan(name, verts, faces, georef)
+    return Scan(name, verts, faces, georef, texture if texture is not None and texture.textured else None)
 
 
 # ---------------------------------------------------------------------------- collision mesh
@@ -814,6 +897,30 @@ def solid_inside(solid: Solid, coverage: Coverage) -> bool:
     return True
 
 
+def merge_prisms(buildings: Path, coverages: list[Coverage]) -> tuple[dict[str, list[Solid]], int, list[int]]:
+    """The prisms of a tile set that no scan replaces, by tile file; how many there were in all, and
+    how many each scan's coverage replaced."""
+    kept_by_tile: dict[str, list[Solid]] = {}
+    total = 0
+    replaced_by = [0] * len(coverages)
+    for path in sorted(buildings.glob("tile_*.obj")):
+        try:
+            verts, faces = read_obj(path.read_text())
+        except ScanError as e:
+            raise SystemExit(f"scan_tiles: {path}: {e}") from None
+        kept = []
+        for piece in solids(verts, faces):
+            total += 1
+            inside = next((k for k, coverage in enumerate(coverages) if solid_inside(piece, coverage)), None)
+            if inside is None:
+                kept.append(piece)
+            else:
+                replaced_by[inside] += 1
+        if kept:
+            kept_by_tile[path.name] = kept
+    return kept_by_tile, total, replaced_by
+
+
 def tile_name(ti: int, tj: int) -> str:
     """osm_buildings.py's tile file name, so a scan and the prisms of one tile share a file."""
     return f"tile_{'m' if ti < 0 else ''}{abs(ti)}_{'m' if tj < 0 else ''}{abs(tj)}.obj"
@@ -945,25 +1052,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # The prisms: kept unless wholly inside some scan's coverage.
     pieces_by_tile: dict[str, list[Solid]] = {}
-    total = replaced = 0
-    replaced_by = [0] * len(meshes)
+    total, replaced_by = 0, [0] * len(meshes)
     if args.buildings is not None:
-        for path in sorted(args.buildings.glob("tile_*.obj")):
-            try:
-                verts, faces = read_obj(path.read_text())
-            except ScanError as e:
-                raise SystemExit(f"scan_tiles: {path}: {e}") from None
-            kept = []
-            for piece in solids(verts, faces):
-                total += 1
-                inside = next((k for k, m in enumerate(meshes) if solid_inside(piece, m.coverage)), None)
-                if inside is None:
-                    kept.append(piece)
-                else:
-                    replaced += 1
-                    replaced_by[inside] += 1
-            if kept:
-                pieces_by_tile[path.name] = kept
+        pieces_by_tile, total, replaced_by = merge_prisms(args.buildings, [m.coverage for m in meshes])
+    replaced = sum(replaced_by)
     for mesh, count in zip(meshes, replaced_by, strict=True):
         mesh.stats["footprints_replaced"] = count
 

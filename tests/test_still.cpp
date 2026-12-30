@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "api/control_server.h"
@@ -32,10 +33,12 @@
 #include "render/raster.h"
 #include "render/render_service.h"
 #include "render/renderer.h"
+#include "render/scan_layer.h"
 #include "render/scene.h"
 #include "render/shading.h"
 #include "render/still.h"
 #include "render/texture.h"
+#include "scan_fixture.h"
 #include "terrain/cook.h"
 #include "vehicle/gimbal.h"
 
@@ -1151,6 +1154,125 @@ void test_pilot_camera(const std::shared_ptr<const render::RasterScene> &scene) 
     CHECK(plain.rgb.size() == ray.rgb.size());
 }
 
+// TASK-4134: what the still camera and the pilot camera hand out over a survey scan is its photo, and
+// the ray caster, which has no photo, has its ground where the rasteriser does.
+void test_survey_scan() {
+    namespace scan = scan_fixture;
+    const auto dir = std::filesystem::temp_directory_path() / "skysim_still_scan";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto encode = [](int width, int height, const scan::Bytes &rgb) {
+        render::Image img;
+        img.width = width;
+        img.height = height;
+        img.rgb = rgb;
+        return render::encode_jpeg(img, 95);
+    };
+    const std::string stem = scan::kTile;
+    scan::write(dir / (stem + ".ground"), scan::small_ground());
+    scan::write(dir / (stem + ".visual"), scan::small_visual(encode).bytes());
+    scan::write_small_block(dir / "block.obj");
+    std::string error;
+    CHECK(skysim::terrain::cook_obj_tile(dir / "block.obj", dir / (stem + ".jshape"), nullptr, &error));
+    const auto scene = render::load_scene(dir.string(), 1);
+    CHECK(scene->scan() != nullptr && scene->scan()->photographed(stem));
+
+    // The middle of a JPEG from 20 m over a place is the photo's colour there, hardly hazed.
+    const auto centre_is = [](const std::vector<uint8_t> &jpeg, const scan::Rgb &colour) {
+        int w = 0, h = 0, n = 0;
+        stbi_uc *px = stbi_load_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &w, &h, &n, 3);
+        if (px == nullptr) {
+            return false;
+        }
+        const stbi_uc *p =
+            px + (static_cast<size_t>(h / 2) * static_cast<size_t>(w) + static_cast<size_t>(w / 2)) * 3;
+        bool same = true;
+        for (size_t c = 0; c < 3; ++c) {
+            same = same && std::abs(p[c] - colour[c]) <= 8;
+        }
+        stbi_image_free(px);
+        return same;
+    };
+    render::StillService::Config cfg;
+    cfg.concurrency = 1;
+    render::StillService stills(scene, cfg);
+    render::RenderService::Config pilot_cfg;
+    pilot_cfg.camera.width = 128;
+    pilot_cfg.camera.height = 72;
+    pilot_cfg.scene = scene;
+    pilot_cfg.fps = 60.0;
+    pilot_cfg.threads = 2;
+    render::RenderService pilot(pilot_cfg);
+    uint32_t vehicle = 0;
+    for (const auto &[north, east, colour] :
+         {std::tuple<double, double, scan::Rgb>{10.0, 10.0, scan::kRed},
+          std::tuple<double, double, scan::Rgb>{10.0, -10.0, scan::kTeal},
+          std::tuple<double, double, scan::Rgb>{33.0, 10.0, scan::kYellow}}) {
+        render::StillPose at;
+        at.position_ned = {north, east, -20.0};
+        const auto still = stills.render(at, small_request());
+        CHECK(still.status == render::StillFrame::Status::kOk);
+        CHECK(centre_is(still.jpeg, colour));
+        render::RenderService::Pose pose;
+        pose.vehicle_id = ++vehicle;
+        pose.position_ned = at.position_ned;
+        pose.gimbal = true;
+        pose.gimbal_pitch_rad = -M_PI / 2;
+        pilot.publish_poses({pose});
+        CHECK(centre_is(pilot.frame(vehicle, 0, std::chrono::milliseconds(5000)).jpeg, colour));
+    }
+    // Another vehicle 5 m under the camera is in a scan's still, plain grey, its top in the sun; not when
+    // it is under the ground, and in no still of a world without a scan.
+    {
+        render::StillPose at;
+        at.position_ned = {10.0, 10.0, -20.0};
+        const render::Vec3 up{0.0, 0.0, -1.0};
+        double grey[3];
+        render::plain_grey(up, grey);
+        const scan::Rgb top{render::to_byte(grey[0]), render::to_byte(grey[1]), render::to_byte(grey[2])};
+        const std::vector<render::VehicleBox> below{{{10.0, 10.0, -15.0}, {1, 0, 0, 0}, {0.5, 0.9, 0.1}}};
+        const std::vector<render::VehicleBox> buried{{{10.0, 10.0, 0.0}, {1, 0, 0, 0}, {0.5, 0.9, 0.1}}};
+        CHECK(centre_is(stills.render(at, small_request(), nullptr, nullptr, &below).jpeg, top));
+        CHECK(centre_is(stills.render(at, small_request(), nullptr, nullptr, &buried).jpeg, scan::kRed));
+        render::StillService plain(render::load_scene("", 1), cfg);
+        CHECK(plain.render(at, small_request(), nullptr, nullptr, &below).jpeg ==
+              plain.render(at, small_request()).jpeg);
+    }
+
+    // Both renderers over the same solid scan, without its photo.
+    std::filesystem::remove(dir / (stem + ".visual"));
+    skysim::core::WorldConfig wcfg;
+    wcfg.dt_s = 1.0 / 800.0;
+    skysim::core::World world(wcfg);
+    world.add_ground_plane();
+    CHECK(world.load_ground(dir) == 1 && world.load_tiles(dir) == 1);
+    const auto solid = render::load_scene(dir.string(), 1, nullptr, world.ground());
+    CHECK(solid->ground_height(10.0, 10.0) == world.ground_height(10.0, 10.0));
+    // The physics took none of it (an empty map): the picture's ground is flat too.
+    const auto none = std::make_shared<const skysim::core::GroundMap>(std::vector<skysim::core::GroundGrid>{});
+    CHECK(render::load_scene(dir.string(), 1, nullptr, none)->ground_height(10.0, 10.0) == 0.0);
+    render::CameraConfig cam;
+    cam.width = 160;
+    cam.height = 90;
+    cam.pitch_deg = -35.0;
+    const Vec3 pos{-8.0, 0.0, -20.0};
+    const Quat level{1.0, 0.0, 0.0, 0.0};
+    std::vector<int32_t> ray, ras;
+    render::Renderer(cam, solid.get()).render(world, 0, pos, level, nullptr, &ray);
+    render::Rasterizer(cam).render(*solid, render::Camera(cam, pos, level), nullptr, &ras);
+    size_t agree = 0, building = 0;
+    for (size_t i = 0; i < ray.size(); ++i) {
+        agree += (ray[i] < 0 || ras[i] < 0) ? (ray[i] == ras[i] ? 1 : 0) : 1;
+        building += ras[i] >= 0 ? 1 : 0;
+    }
+    std::printf(
+        "test_still: a solid scan, ray caster vs rasteriser: %zu/%zu pixels agree, %zu of the block\n", agree,
+        ray.size(), building);
+    CHECK(building > 100);
+    CHECK(agree > ray.size() * 98 / 100);
+    std::filesystem::remove_all(dir);
+}
+
 void test_thread_pool_modes() {
     std::atomic<int> started{0};
     skysim::core::ThreadPool pool(3, [&started] { ++started; });
@@ -1229,6 +1351,7 @@ int main() {
     test_service(scene);
     test_http(scene);
     test_pilot_camera(scene);
+    test_survey_scan();
 
     std::filesystem::remove_all(dir);
     if (g_failures == 0) {

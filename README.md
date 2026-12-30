@@ -217,8 +217,9 @@ scan's triangle counts, ground level, coverage and how many footprints it replac
 ODM meshes are open surfaces, so a wall no camera saw is missing. Coverage is wherever the scan has
 a vertex (ground or roof), not which walls it saw, so a building at a survey's edge is replaced
 even when its outward wall is missing: fly one building beyond the area you want replaced. A sloped scan keeps its relief on
-skysim's flat ground. ODM's own GLB is Draco-compressed and needs the DracoPy package; ODM's
-OBJ and the gateway's `model_map.glb` do not.
+skysim's flat ground. ODM's own GLB is Draco-compressed and needs `pip install DracoPy numpy`; ODM's
+OBJ and the gateway's `model_map.glb` do not. For the scan's own photos and its own ground, see
+[the next section](#fly-inside-a-surveys-3d-model).
 
 On the demo-city reconstruction fixture (nadir plus one -60 degree grid, ODM 3.x), the
 298 533-triangle model becomes 78 687 collision triangles at 1 m (45 762 at 2 m) in about 4 s.
@@ -227,10 +228,69 @@ probes found no wall: those are the faces no oblique camera saw.
 
 To deploy a world, cooked or merged, pack the `tile_cooker` output with
 `tar -czf world.tgz -C build/world/tiles .` (`index.json` and the `.jshape` files at the root of
-the archive). Upload it to the S3 object the environment's CodeBuild project names in
+the archive, and a textured scan's `scans.json`, `.visual` and `.ground` files). Upload it to the S3 object the environment's CodeBuild project names in
 `WORLD_S3_URI`, then run that project. `buildspec.yml` unpacks the archive into `world-tiles/`,
 `Dockerfile.ecr` copies that into the image at `/opt/skysim/tiles`, and the ECS service is
 redeployed with it.
+
+### Fly inside a survey's 3D model
+
+One command turns a survey's textured model into a world that looks like the place to the simulated
+camera and is solid to a drone (TASK-4134):
+
+```bash
+cmake --build build --target skysim tile_cooker
+pip install DracoPy numpy   # only for a Draco-compressed GLB, as OpenDroneMap writes it
+
+python3 tools/cooker/scan_world.py model.glb build/scan_world --origin LAT,LON
+
+./build/skysim --tiles build/scan_world --vehicles 1 --time-mode interactive --camera-fps 10
+```
+
+`model.glb` is OpenDroneMap's textured model, and `LAT,LON` is where its (0, 0) lies, e.g. the
+gateway's `model_origin`; an ODM project directory brings its own. The command ends by printing the
+`--home` for SITL. It writes three things for each 250 m tile, all in one frame and with one ground
+height:
+
+| Output | File | For |
+| --- | --- | --- |
+| visual mesh | `scan_*.visual` | the cameras: the model's own triangles and photos, no light added |
+| solid mesh | `scan_*.jshape` | physics: what stands on the ground, within 15 cm of the model |
+| ground grid | `scan_*.ground` | physics and cameras: the ground's relief, a height every 0.5 m |
+
+Inside the scan its own ground takes the place of the made-up one, and a landing on it is a landing,
+not a building strike (`static_contacts` alone). The cameras also show the other drones there, as
+plain grey boxes of their collision size. Outside the scan's ground, and in a world without a scan,
+nothing changes. `--buildings build/city_obj` keeps the map's buildings round the scan.
+
+`--texel-cm` sets how sharp the photos are, 5 cm per texel by default and never sharper than the
+model. It decides the memory; the drawing time hardly changes. Measured on a made-up site of a full
+survey's size (325 000 triangles, 17 ha of surface, 61 texture pages at 2.5 cm per texel):
+
+| | demo city | 5 cm (default) | 10 cm |
+| --- | --- | --- | --- |
+| photos in memory | none | 487 MB | 121 MB |
+| `skysim` with a 1280x720 camera, peak | 52 MB | 590 MB | 236 MB |
+| 1280x720 still, 8 cores | 36 ms | 16 ms | 15 ms |
+| 1280x720 pilot camera frame, 8 cores | 17 ms | 13 ms | 14 ms |
+
+Allow a third more memory for a real model, whose photos come in smaller pieces with more padding.
+
+To see a world without flying, and how far the picture and the solid lie apart (metres along the same
+pixels' rays, in `look.distances.csv`):
+
+```bash
+cmake --build build --target survey_still
+echo 'look.jpg,0,0,-80,40,-35,0' | ./build/survey_still --tiles build/scan_world --out build/look \
+  --size 1280x720 --hfov 81 --distances 16      # name,north,east,down,yaw,pitch,roll
+```
+
+Limits: one scan per world. The model's faults stay in it: a wall no camera saw is missing from the
+picture and the solid alike, or has the flat colour the reconstruction gave it. A hole in the
+model's ground, up to 10 m wide, is closed for both, in the colours of the ground round it. Things
+lower than half a metre are seen but not solid. The light and the shadows are those of the survey's
+hour. A file that is missing or damaged is named in one line of the log, and the made-up look stays
+there. The options, the steps and the file format are in [docs/SCAN_WORLD.md](docs/SCAN_WORLD.md).
 
 ### Docker
 
@@ -370,7 +430,7 @@ camera feed alike — see [Survey stills](#survey-stills-and-the-reconstruction-
 
 | Endpoint | Effect |
 |----------|--------|
-| `POST /vehicles` `{"instance":N, "launch_process":true, "sim_speedup":S, "frame":"quad_x", "start_north_m":n, "start_east_m":e}` (all fields optional) | reserve a requested or next-free ArduPilot instance (optionally forks arducopter) → `{id, instance, json_port, mavlink_tcp, frame}`. `frame` (TASK-3860): `quad_x` (default) or `quadplane`, the airframe of an ArduPlane VTOL ([`docs/QUADPLANE.md`](docs/QUADPLANE.md)); another name, or a quadplane with `launch_process`, is `400` and spawns nothing. `sim_speedup` (TASK-2763): the `--speedup` its SITL runs at, 1..100 (default 1, outside is `400`); interactive paces the world at the slowest connected, not frozen vehicle's (docs/DESIGN.md, "Speed-up"). `start_north_m` / `start_east_m` (TASK-2750): where the body, its home and its dock marker start, metres from the world origin, the frame of `pos_ned`; both or neither (default: the `--spacing` line by instance). One alone, not a number, or outside -1900..1900 (the ground is a 4 km slab about the origin) is `400` and spawns nothing. If a vehicle stands at its start, asked or on the line, the new one moves east in `--spacing` steps until it is clear (`503` when that leaves the range): `GET /vehicles` `pos_ned` says where it stands. Its SITL keeps the world's `--home` (`--spawn-home`): its GPS is that home plus `pos_ned`, so a `--home` moved to the point as well counts the offset twice |
+| `POST /vehicles` `{"instance":N, "launch_process":true, "sim_speedup":S, "frame":"quad_x", "start_north_m":n, "start_east_m":e}` (all fields optional) | reserve a requested or next-free ArduPilot instance (optionally forks arducopter) → `{id, instance, json_port, mavlink_tcp, frame}`. `frame` (TASK-3860): `quad_x` (default) or `quadplane`, the airframe of an ArduPlane VTOL ([`docs/QUADPLANE.md`](docs/QUADPLANE.md)); another name, or a quadplane with `launch_process`, is `400` and spawns nothing. `sim_speedup` (TASK-2763): the `--speedup` its SITL runs at, 1..100 (default 1, outside is `400`); interactive paces the world at the slowest connected, not frozen vehicle's (docs/DESIGN.md, "Speed-up"). `start_north_m` / `start_east_m` (TASK-2750): where the body, its home and its dock marker start, metres from the world origin, the frame of `pos_ned`; both or neither (default: the `--spacing` line by instance). One alone, not a number, or outside -3900..3900 (the ground is an 8 km slab about the origin) is `400` and spawns nothing. If a vehicle stands at its start, asked or on the line, the new one moves east in `--spacing` steps until it is clear (`503` when that leaves the range): `GET /vehicles` `pos_ned` says where it stands. Its SITL keeps the world's `--home` (`--spawn-home`): its GPS is that home plus `pos_ned`, so a `--home` moved to the point as well counts the offset twice |
 | `DELETE /vehicles/{id}` | despawn, release instance, kill managed process |
 | `GET /vehicles` | per-vehicle: connected, frozen, silent_ticks, pos_ned, `midair_collisions`, `building_contacts`, `sim_speedup`, `frame`; `radio` when a radio field is set |
 | `GET /metrics` | tick p50/p99 µs, straggler_events, freezes, resident_tiles, `world_speedup` (interactive: sim seconds per wall second it paces at); `camera` (`null` when off): `target_fps`, achieved `fps` per watched vehicle, `watched`, `render_ms` / `render_ms_max` / `encode_ms` per frame, `threads`, `frames_drawn`, `frames_reused`, `landing` (vehicles on the landing camera), `ground_cache_mb` / `ground_cache_budget_mb` / `ground_tiles_built`; `video` (`null` when RTSP is off): `rtsp_port`, `streams`, `clients`, `threads`, `encode_ms`, `frames_encoded`, `frames_dropped`, `keyframes`, `bytes_sent` |
@@ -509,6 +569,24 @@ tools/guardian/guardian_looks.py --dry-run                   # 1 look per scene 
 tools/guardian/guardian_looks.py --out build/guardian_looks  # the 200 looks (35 s with 2 render threads on a ClawBox)
 tools/guardian/guardian_looks.py --plan --scene wall_ahead   # the planned records, no rendering
 ```
+
+`--scan` takes a [cooked survey scan](#fly-inside-a-surveys-3d-model) as the scene in place of the
+catalog (TASK-4134):
+
+```bash
+tools/guardian/guardian_looks.py --scan build/scan_world --out build/scan_looks --looks 40
+```
+
+The cameras stand all round the scan (`scans.json` has its bounds and id), in the open air, and look
+along a level path to a point in its middle half; every second look flies low, among the buildings, in
+the `wall_ahead` ranges. Frames and records have the form above, with `scene_type: "scan"` and the
+scan's id in `scan_id`. A scan proves where something is solid and nothing else, so its labels say
+only that. Rays along the 20 m wide path, at the flight height and up to 60 m past its focus point,
+search the world a drone would hit, and the nearest solid point is the one hazard: `on_path`,
+`distance_m`, and `in_view` when the camera sees that very point. Its `id`, `kind`, `mapped`,
+`top_m`, `view_fraction` and `bbox_px` are null. The risk is then `high` with `hold_and_replan`, as for
+anything on a catalog path. Where no ray met anything the risk and the action are null: a wire or a
+branch the survey missed may be there.
 
 What the frames do not show yet. Light is a colour gain applied after rendering
 (`survey_still --light R,G,B`); the sun stays in the south-west and the shadows do not move.
@@ -670,13 +748,15 @@ src/terrain/    OBJ -> MeshShape cooker + proximity tile streamer
 src/api/        REST control plane (cpp-httplib)
 src/radio/      simulated 4G radio field: spec validation + deterministic RSRP/SINR model
 src/render/     threaded software rasteriser + JPEG/MJPEG camera feed per vehicle
-tools/cooker/   pretile.py (demo city) + osm_buildings.py (real city) + scan_tiles.py (survey scans) + tile_cooker CLI
+tools/cooker/   pretile.py (demo city) + osm_buildings.py (real city) + scan_tiles.py (survey scans as blocks)
+                + scan_world.py (textured survey scans) + tile_cooker CLI
 tools/bench/    gated world, protocol, and UDP reply-path performance benchmarks; camera_cost.py
                 (the camera's CPU by picture size, rate and fleet)
 tools/harness/  conformance / determinism / straggler / churn / collision / corridor
 tools/render_probe/  render one frame from a given camera pose, to a JPEG; --dock and --cache,
                 aruco_check.py (cv2.aruco on probe pictures), stream_check.py (cv2.aruco through RTSP)
-tools/survey/   survey_still (stills from poses, no simulator) + survey_fixture.py (ODM fixture)
+tools/survey/   survey_still (stills from poses, distances to what is solid, no simulator) +
+                survey_fixture.py (ODM fixture)
 tools/guardian/ Guardian bench scene catalog, parameter sweep and labelled-look generator
 tools/getting_started.sh  build + cook + render the demo city (see "Getting started")
 tests/          unit tests + app_smoke.py driving the real binary

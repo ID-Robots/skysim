@@ -105,8 +105,9 @@ int main() {
     snaps.camera_intrinsics.stream_width = 1920;
     snaps.camera_intrinsics.stream_height = 1080;
     bool drop = false; // the vehicle's dock gone (it despawned between the lookup and the call)
-    snaps.dock = [&board, &drop](const VehicleInfo &v, const skysim::render::DockPatch *patch,
-                                 bool reset) -> std::optional<DockState> {
+    double ground_m = 0.0; // the scanned ground's height at the dock (TASK-4134)
+    snaps.dock = [&board, &drop, &ground_m](const VehicleInfo &v, const skysim::render::DockPatch *patch,
+                                            bool reset) -> std::optional<DockState> {
         const auto tex = skysim::render::dock_marker_texture(board->spec());
         const auto e =
             drop ? std::nullopt
@@ -119,6 +120,7 @@ int main() {
         s.home = e->home;
         s.at_home = e->at_home;
         s.layout = tex->layout();
+        s.height_m = ground_m;
         return s;
     };
     ControlServer::RadioConfig radio;
@@ -260,6 +262,17 @@ int main() {
               num(*home, "pose", "east_m") == 10.0 && num(*home, "pose", "yaw_deg") == 0.0);
         CHECK(body(c.Post("/instances/8/camera/dock", "{}", "application/json"), 404));
         CHECK(body(c.Delete("/instances/8/camera/dock"), 404));
+
+        // On scanned ground 3 m below z = 0 the marker, its corners and its altitude are down there, and
+        // the vehicle at 5 m is 8 m above it.
+        ground_m = -3.0;
+        if (const auto v = body(c.Get("/instances/7/camera/dock"), 200)) {
+            CHECK(num(*v, "pose", "down_m") == 3.0 && num(*v, "pose", "alt_amsl_m") == 157.0);
+            CHECK(num(*v, "outer", "centre_ned", 2) == 3.0 && num(*v, "inner", "centre_ned", 2) == 3.0);
+            CHECK(num(*v, "vehicle_pose", "height_above_marker_m") == 8.0 &&
+                  num(*v, "vehicle_pose", "offset_ned", 2) == -8.0);
+        }
+        ground_m = 0.0;
 
         drop = true; // the vehicle is in the snapshot but its dock has gone with it
         CHECK(body(c.Get("/instances/7/camera/dock"), 404));

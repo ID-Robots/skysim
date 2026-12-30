@@ -5,21 +5,28 @@
 // Asserting on pixels rather than on "it produced bytes" is the point: a renderer
 // that silently draws a blank frame, or draws the world upside down, still
 // produces a valid JPEG.
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "core/scan_files.h"
 #include "core/world.h"
 #include "core/thread_pool.h"
 #include "render/frame_store.h"
@@ -29,7 +36,10 @@
 #include "render/render_service.h"
 #include "render/renderer.h"
 #include "render/resize.h"
+#include "render/scan_layer.h"
 #include "render/shading.h"
+#include "render/still.h"
+#include "scan_fixture.h"
 #include "terrain/cook.h"
 
 namespace {
@@ -1674,6 +1684,729 @@ void test_camera_modes() {
     }
 }
 
+// --- TASK-4134: a survey scan in its photo colours -----------------------------------------
+
+namespace scan = scan_fixture;
+
+scan::Bytes jpeg_of(int width, int height, const scan::Bytes &rgb) {
+    skysim::render::Image img;
+    img.width = width;
+    img.height = height;
+    img.rgb = rgb;
+    return skysim::render::encode_jpeg(img, 95);
+}
+
+// The small scan's three files, as a tiles directory holds them.
+void write_scan(const std::filesystem::path &dir) {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string stem = scan::kTile;
+    scan::write(dir / (stem + ".ground"), scan::small_ground());
+    scan::write(dir / (stem + ".visual"), scan::small_visual(jpeg_of).bytes());
+    scan::write_small_block(dir / "block.obj");
+    std::string err;
+    CHECK(skysim::terrain::cook_obj_tile(dir / "block.obj", dir / (stem + ".jshape"), nullptr, &err));
+}
+
+// A camera at `eye` looking at `at`.
+skysim::render::Camera look(const skysim::render::CameraConfig &cfg, const skysim::core::Vec3 &eye,
+                            const skysim::core::Vec3 &at) {
+    const double n = at[0] - eye[0];
+    const double e = at[1] - eye[1];
+    const double pitch = std::atan2(eye[2] - at[2], std::hypot(n, e));
+    return skysim::render::Camera::with_attitude(
+        cfg, eye, skysim::render::Camera::stabilised({1.0, 0.0, 0.0, 0.0}, std::atan2(e, n), pitch));
+}
+
+// The pixel a world point falls in.
+std::pair<int, int> at_pixel(const skysim::render::Camera &camera, const skysim::core::Vec3 &p) {
+    const auto d = skysim::core::Vec3{p[0] - camera.position()[0], p[1] - camera.position()[1],
+                                      p[2] - camera.position()[2]};
+    const auto dot = [&d](const skysim::core::Vec3 &a) { return a[0] * d[0] + a[1] * d[1] + a[2] * d[2]; };
+    const double z = dot(camera.forward());
+    return {static_cast<int>(
+                std::floor(camera.config().width * 0.5 + camera.focal_px() * dot(camera.right()) / z)),
+            static_cast<int>(
+                std::floor(camera.config().height * 0.5 + camera.focal_px() * dot(camera.down()) / z))};
+}
+
+// Whether the picture shows a photo's colour where the world point is: that colour with the haze of
+// its distance and nothing else. No light is added to it: a photo has its sunlight in it.
+bool shows(const skysim::render::Image &img, const skysim::render::Camera &camera,
+           const skysim::core::Vec3 &p, const scan::Rgb &colour, int tolerance = 4) {
+    const auto [x, y] = at_pixel(camera, p);
+    if (x < 0 || y < 0 || x >= img.width || y >= img.height) {
+        std::printf("  (%g, %g, %g) is out of shot\n", p[0], p[1], p[2]);
+        return false;
+    }
+    const auto &eye = camera.position();
+    const double haze = skysim::render::haze_at(
+        std::sqrt(std::pow(p[0] - eye[0], 2) + std::pow(p[1] - eye[1], 2) + std::pow(p[2] - eye[2], 2)),
+        camera.config().max_range_m, camera.config().haze_start);
+    const Px got = pixel(img, x, y);
+    const int have[3] = {got.r, got.g, got.b};
+    bool same = true;
+    for (int c = 0; c < 3; ++c) {
+        same = same && std::abs(have[c] - 255.0 * skysim::render::mix(colour[static_cast<size_t>(c)] / 255.0,
+                                                                      skysim::render::kSkyHorizon[c],
+                                                                      haze)) <= tolerance;
+    }
+    if (!same) {
+        std::printf("  (%g, %g, %g) at pixel %d,%d is %d %d %d, not %d %d %d\n", p[0], p[1], p[2], x, y,
+                    got.r, got.g, got.b, colour[0], colour[1], colour[2]);
+    }
+    return same;
+}
+
+// What load_scene() writes to stderr.
+std::shared_ptr<const skysim::render::RasterScene> load_logged(const std::filesystem::path &dir,
+                                                               std::string &log) {
+    const auto file = dir / "stderr.txt";
+    std::fflush(stderr);
+    const int saved = dup(fileno(stderr));
+    const int fd = open(file.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    dup2(fd, fileno(stderr));
+    close(fd);
+    auto scene = skysim::render::load_scene(dir.string(), 1);
+    std::fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+    std::ifstream in(file);
+    log.assign(std::istreambuf_iterator<char>(in), {});
+    std::filesystem::remove(file);
+    return scene;
+}
+
+void test_scan_colours(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    std::string log;
+    const auto scene = load_logged(dir, log);
+    std::printf("test_render: %s", log.c_str());
+    CHECK(std::count(log.begin(), log.end(), '\n') == 1); // one line says what was loaded
+    CHECK(scene->scan() != nullptr);
+    if (scene->scan() == nullptr) {
+        return;
+    }
+    CHECK(scene->scan()->photographed(scan::kTile));
+    CHECK(scene->drawn_count() == 0); // the block is drawn from its photo, not as a building
+
+    render::CameraConfig cam;
+    cam.width = 320;
+    cam.height = 240;
+    cam.fov_deg = 80.0;
+    const render::Rasterizer raster(cam);
+    skysim::core::ThreadPool pool(3);
+
+    // Points in the open from each side, and what the photo shows there: the ground above and below
+    // z = 0 with the colours changing where they do at the ground's true height, the ramp, the block's
+    // roof and walls. Its sunny and its shaded sides, and the ground in its shadow, have the photo's one
+    // colour: there is no second sun on them, and no shadow.
+    struct View {
+        Vec3 eye, at;
+        std::vector<std::pair<Vec3, scan::Rgb>> points;
+    };
+    const std::vector<View> views = {
+        {{20, 0, -45},
+         {20.001, 0, 0},
+         {{{10, 10, -2}, scan::kRed},
+          {{25, 10, -2}, scan::kRed},
+          {{28, 18, -2}, scan::kRed},
+          {{19.6, -10, 3}, scan::kTeal},
+          {{20.4, -10, 3}, scan::kBlue},
+          {{19.6, -19.5, 3}, scan::kTeal},
+          {{10, -2.4, 3}, scan::kTeal},
+          {{10, 0, 0.5}, scan::kOlive},
+          {{33, 10, -10}, scan::kYellow},
+          {{30.3, 4.3, -10}, scan::kYellow},
+          {{30.3, 15.7, -10}, scan::kYellow}}},
+        {{5, 10, -5}, {30, 10, -5}, {{{30, 10, -6}, scan::kYellow}, {{29, 10, -2}, scan::kRed}}},
+        {{55, 10, -8}, {36, 10, -5}, {{{36, 10, -6}, scan::kYellow}, {{37.5, 10, -2}, scan::kRed}}},
+        {{33, -15, -8}, {33, 4, -5}, {{{33, 4, -6}, scan::kYellow}, {{33, 3, -2}, scan::kRed}}},
+        {{33, 35, -8}, {33, 16, -5}, {{{33, 16, -6}, scan::kYellow}, {{33, 17.5, -2}, scan::kRed}}},
+    };
+    for (const View &v : views) {
+        const render::Camera camera = look(cam, v.eye, v.at);
+        std::vector<int32_t> surface;
+        const render::Image img = raster.render(*scene, camera, nullptr, &surface);
+        // Over the pool, and through the pilot camera's ground cache (cold, then warm).
+        CHECK(raster.render(*scene, camera, &pool).rgb == img.rgb);
+        render::GroundCache cache(scene, 64U << 20U);
+        const render::Image cold = raster.render(*scene, camera, &pool, nullptr, true, nullptr, &cache);
+        const render::Image warm = raster.render(*scene, camera, nullptr, nullptr, true, nullptr, &cache);
+        for (const auto &[p, colour] : v.points) {
+            CHECK(shows(img, camera, p, colour));
+            CHECK(shows(cold, camera, p, colour));
+            CHECK(shows(warm, camera, p, colour));
+            const auto [x, y] = at_pixel(camera, p);
+            CHECK(surface[static_cast<size_t>(y) * 320 + static_cast<size_t>(x)] == render::kSurfaceScan);
+        }
+    }
+
+    // A mission's still, at another size and lens.
+    {
+        const Vec3 eye{20.0, 0.0, -40.0};
+        render::StillRequest req;
+        req.width = 400;
+        req.height = 300;
+        render::CameraConfig as = cam;
+        as.width = req.width;
+        as.height = req.height;
+        as.fov_deg = req.hfov_deg;
+        as.max_range_m = req.range_m;
+        as.haze_start = 0.5;
+        const render::Camera camera = look(as, eye, {20.001, 0.0, 0.0});
+        const render::Image still = render::render_still(*scene, eye, camera.attitude(), req, &pool);
+        CHECK(shows(still, camera, {10, 10, -2}, scan::kRed));
+        CHECK(shows(still, camera, {30, -10, 3}, scan::kBlue));
+        CHECK(shows(still, camera, {33, 10, -10}, scan::kYellow));
+    }
+
+    // Beside the scan and with it out of shot, the world is the one without it, byte for byte.
+    const auto plain = render::load_scene("", 1);
+    CHECK(plain->scan() == nullptr);
+    for (const auto &[eye, at] : {std::pair<Vec3, Vec3>{{-30, 0, -20}, {-60, 10, 0}},
+                                  std::pair<Vec3, Vec3>{{-30, 0, -20}, {-30.001, 0, 0}}}) {
+        const render::Camera camera = look(cam, eye, at);
+        CHECK(raster.render(*scene, camera, &pool).rgb == raster.render(*plain, camera, &pool).rgb);
+    }
+
+    // The ray caster has no photo to show, but its ground is where the scan's is.
+    {
+        skysim::core::World w(cfg());
+        w.add_ground_plane();
+        w.load_ground(dir);
+        w.load_tiles(dir);
+        const render::Image img =
+            render::Renderer(cam).render(w, 0, {10, -10, 1}, {0.7071, 0, 0, -0.7071}, nullptr);
+        CHECK(!looks_like_sky(pixel(img, 160, 120))); // 1 m below z = 0, level: the step's wall ahead
+    }
+}
+
+// A building and a scan, each before the other: the nearer one is seen, from either side.
+void test_scan_depth_order(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    // A made-up building on the scan's high ground, north 20..24, east 6..14, 14 m above z = 0.
+    {
+        std::ofstream f(dir / "house.obj");
+        for (const double z : {0.0, 14.0}) {
+            f << "v 6 20 " << z << "\nv 14 20 " << z << "\nv 14 24 " << z << "\nv 6 24 " << z << "\n";
+        }
+        f << "f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\nf 5 6 7 8\nf 4 3 2 1\n";
+    }
+    std::string err;
+    CHECK(skysim::terrain::cook_obj_tile(dir / "house.obj", dir / "house.jshape", nullptr, &err));
+    const auto scene = render::load_scene(dir.string(), 1);
+    CHECK(scene->drawn_count() > 0 && scene->drawn_count() < scene->triangle_count());
+
+    render::CameraConfig cam;
+    cam.width = 320;
+    cam.height = 240;
+    const render::Rasterizer raster(cam);
+    skysim::core::ThreadPool pool(3);
+    const auto seen = [&](const Vec3 &eye, const Vec3 &p) {
+        std::vector<int32_t> surface;
+        const render::Camera camera = look(cam, eye, p);
+        raster.render(*scene, camera, &pool, &surface);
+        const auto [x, y] = at_pixel(camera, p);
+        return surface[static_cast<size_t>(y) * 320 + static_cast<size_t>(x)];
+    };
+    CHECK(seen({5, 10, -6}, {20, 10, -6}) >= 0);                     // the house, the block behind it
+    CHECK(seen({5, 10, -6}, {36, 10, -6}) >= 0);                     // so not the block
+    CHECK(seen({60, 10, -6}, {36, 10, -6}) == render::kSurfaceScan); // from the north: the block
+    CHECK(seen({60, 10, -6}, {24, 10, -6}) == render::kSurfaceScan); // so not the house behind it
+    CHECK(seen({60, 10, -14}, {24, 10, -13}) >= 0);                  // but the house's top above it
+    CHECK(seen({5, 10, -30}, {14, 10, -2}) == render::kSurfaceScan); // the ground before the house
+    CHECK(seen({22, 10, -12}, {33, 10, -10}) >= 0);                  // from inside the house: its wall
+    // The house has no photo, so the made-up world's sun and colours are on it still.
+    const render::Camera camera = look(cam, {5, 10, -6}, {20, 10, -6});
+    CHECK(!shows(raster.render(*scene, camera, &pool), camera, {20, 10, -6}, scan::kYellow, 20));
+}
+
+// A far view shows the photo's average, not a texel here and there of it.
+void test_scan_far_view(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    // A page of eight black and white stripes, laid 32 x 32 times over 40 x 40 m of ground: a stripe is
+    // 15.6 cm wide there, a texel half a centimetre.
+    scan::Visual v;
+    scan::Page page{256, 256, {}};
+    for (int side = 256; side >= 4; side /= 2) {
+        scan::Bytes rgb;
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const int at = x * 256 / side; // 32 texels a stripe: nothing but grey once side < 8
+                const uint8_t grey = side < 8 ? 128 : ((at / 32) % 2 == 0 ? 20 : 235);
+                rgb.insert(rgb.end(), 3, grey);
+            }
+        }
+        page.levels.push_back(jpeg_of(side, side, rgb));
+    }
+    v.pages.push_back(page);
+    for (int i = 0; i < 32 * 32; ++i) {
+        const double n0 = 1.25 * (i / 32);
+        const double e0 = -20.0 + 1.25 * (i % 32);
+        v.quad({{{n0, e0, 0}, {n0, e0 + 1.25, 0}, {n0 + 1.25, e0 + 1.25, 0}, {n0 + 1.25, e0, 0}}},
+               {{{0, 1}, {1, 1}, {1, 0}, {0, 0}}});
+    }
+    scan::write(dir / "scan_test_0_0.visual", v.bytes());
+    scan::write(dir / "scan_test_0_0.ground",
+                scan::ground(0.0, -20.0, 1.0F, 41, 41, [](double, double) { return 0.0; }));
+    const auto scene = render::load_scene(dir.string(), 1);
+    CHECK(scene->scan() != nullptr);
+    render::CameraConfig cam;
+    cam.width = 160;
+    cam.height = 120;
+    const render::Rasterizer raster(cam);
+    const auto spread = [&](double height) { // of the grey levels in the middle of the picture
+        const render::Image img = raster.render(*scene, look(cam, {20, 0, -height}, {20.001, 0, 0}), nullptr);
+        int lo = 255;
+        int hi = 0;
+        for (int x = 60; x < 100; ++x) {
+            const Px p = pixel(img, x, 60);
+            lo = std::min(lo, p.g);
+            hi = std::max(hi, p.g);
+        }
+        return hi - lo;
+    };
+    std::printf("test_render: photo stripes from 2 m: %d grey levels apart, from 60 m: %d\n", spread(2.0),
+                spread(60.0));
+    CHECK(spread(2.0) > 150); // 2 cm to a pixel: black and white
+    CHECK(spread(60.0) < 30); // 60 cm to a pixel, four stripes: their mean, and no moire
+}
+
+// A dock on the scanned ground: its marker lies on it, and what stands over it is out of the picture.
+void test_scan_dock(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    const auto scene = render::load_scene(dir.string(), 1);
+    const auto plain = render::load_scene("", 1);
+    render::CameraConfig cam;
+    cam.width = 320;
+    cam.height = 240;
+    const render::Rasterizer raster(cam);
+    skysim::core::ThreadPool pool(3);
+    for (const auto &[north, east, ground] :
+         {std::array<double, 3>{10.0, -10.0, -3.0}, std::array<double, 3>{10.0, 10.0, 2.0},
+          std::array<double, 3>{33.0, 10.0, 2.0}}) {
+        render::GroundMarker m;
+        m.pose.north_m = north;
+        m.pose.east_m = east;
+        const render::GroundMarkers markers{m};
+        // From 4 m above it: the marker as it looks from 4 m above one on the plane, in the same pixels.
+        const Vec3 eye{north, east, -(ground + 4.0)};
+        const render::Camera camera = look(cam, eye, {north + 1e-6, east, -ground});
+        const render::Image img =
+            raster.render(*scene, camera, &pool, nullptr, true, &markers, nullptr, &markers);
+        const Vec3 eye0{north, east, -4.0};
+        const render::Image flat = raster.render(*plain, look(cam, eye0, {north + 1e-6, east, 0.0}), &pool,
+                                                 nullptr, true, &markers, nullptr, &markers);
+        int black = 0;
+        int worst = 0;
+        const int half = static_cast<int>(camera.focal_px() * 0.45 / 4.0); // inside the 1 m marker
+        for (int y = 120 - half; y < 120 + half; ++y) {
+            for (int x = 160 - half; x < 160 + half; ++x) {
+                const Px a = pixel(img, x, y);
+                const Px b = pixel(flat, x, y);
+                black += a.g < 60 ? 1 : 0;
+                worst = std::max({worst, std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+            }
+        }
+        std::printf("test_render: dock on scanned ground at %g m: %d black pixels, at most %d from one on "
+                    "the plane\n",
+                    ground, black, worst);
+        CHECK(black > half * half / 2);
+        CHECK(worst <= 3);
+        // The photo's ground goes on round the plate, also where the block stood.
+        CHECK(shows(img, camera, {north + 1.0, east, -ground}, ground > 0.0 ? scan::kRed : scan::kTeal) ||
+              north == 33.0);
+    }
+    // Without the dock the block is there.
+    const render::Camera camera = look(cam, {33, 10, -14}, {33.001, 10, -10});
+    CHECK(shows(raster.render(*scene, camera, &pool), camera, {33, 10, -10}, scan::kYellow));
+}
+
+// Where the reconstruction left a hole in the photo, the camera sees the ground a drone would land on
+// there, at its own height above or below z = 0, not the plane z = 0; and no made-up ground anywhere else.
+void test_scan_hole(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    const auto whole = render::load_scene(dir.string(), 1); // the same place without the holes
+    const std::string stem = scan::kTile;
+    scan::write(dir / (stem + ".visual"), scan::small_visual(jpeg_of, true).bytes());
+    // The grid runs a hand's breadth over or under the photo, as it does in a real scan: the photo stays.
+    for (const double off : {0.0, 0.2, -0.2}) {
+        const auto height = [off](double n, double e) { return scan::small_height(n, e) + off; };
+        scan::write(dir / (stem + ".ground"), scan::ground(0.0, -20.0, 1.0F, 41, 41, height));
+        const auto scene = render::load_scene(dir.string(), 1);
+        CHECK(scene->scan() != nullptr && scene->scan()->photographed(stem));
+        // Few triangles: the holes and a rim under the photo (3200 are all of the tile's ground).
+        std::printf("test_render: a holed scan: %zu triangles\n", scene->scan()->triangle_count());
+        CHECK(scene->scan()->triangle_count() < 700);
+
+        render::CameraConfig cam;
+        cam.width = 320;
+        cam.height = 240;
+        const render::Rasterizer raster(cam);
+        skysim::core::ThreadPool pool(3);
+        for (const auto &[n0, n1, e0, e1] : scan::kHoles) {
+            const double ground = scan::small_height(n0, e0);
+            const Vec3 middle{(n0 + n1) / 2, (e0 + e1) / 2, -ground};
+            const Vec3 above{middle[0] + 1e-3, middle[1], -ground - 12.0};
+            const Vec3 aslant{middle[0] - 9.0, middle[1] + 1.0, -ground - 5.0};
+            for (const Vec3 &eye : {above, aslant}) {
+                const render::Camera camera = look(cam, eye, middle);
+                std::vector<int32_t> surface;
+                const render::Image img = raster.render(*scene, camera, &pool, &surface);
+                CHECK(raster.render(*scene, camera, nullptr).rgb == img.rgb);
+                render::GroundCache cache(scene, 64U << 20U);
+                const render::Image pilot =
+                    raster.render(*scene, camera, &pool, nullptr, true, nullptr, &cache);
+                const render::Image want = raster.render(*whole, camera, &pool);
+                int inside = 0, not_scan = 0, off_colour = 0;
+                for (int y = 0; y < cam.height; ++y) {
+                    for (int x = 0; x < cam.width; ++x) {
+                        // Where the pixel's ray meets the ground's level.
+                        const Vec3 r = camera.ray(x, y);
+                        const double t = (-ground - eye[2]) / r[2];
+                        const double n = eye[0] + r[0] * t;
+                        const double e = eye[1] + r[1] * t;
+                        const double out = e0 > 0.0 ? e : -e; // from the ramp, on the hole's side of it
+                        if (!(t > 0.0) || !(n > 0.5 && n < 27.0 && out > 2.5 && out < 19.5)) {
+                            continue; // the ramp and beyond it, the block or beside the tile
+                        }
+                        const size_t i = static_cast<size_t>(y * cam.width + x);
+                        inside += n > n0 && n < n1 && e > e0 && e < e1 ? 1 : 0;
+                        not_scan += surface[i] != render::kSurfaceScan ? 1 : 0;
+                        for (size_t c = 0; c < 3; ++c) {
+                            for (const render::Image *seen : {&img, &pilot}) {
+                                off_colour = std::max(off_colour,
+                                                      std::abs(seen->rgb[i * 3 + c] - want.rgb[i * 3 + c]));
+                            }
+                        }
+                    }
+                }
+                std::printf(
+                    "test_render: a hole at %g m, the grid %+g m: %d pixels in it, %d not the scan's, "
+                    "colours at most %d off those round it\n",
+                    ground, off, inside, not_scan, off_colour);
+                CHECK(inside > 500);
+                CHECK(not_scan == 0);
+                CHECK(off_colour <= 4);
+            }
+        }
+    }
+}
+
+// A camera a hand above the scanned ground, as a parked drone's or one about to touch down: it sees that
+// ground, near as it is, and not through it.
+void test_scan_close(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    const auto scene = render::load_scene(dir.string(), 1);
+    render::CameraConfig cam;
+    cam.width = 320;
+    cam.height = 240;
+    const Vec3 eye{10.0, 10.0, -2.05};
+    for (const Vec3 &at : {Vec3{20.0, 10.0, -2.05}, Vec3{10.001, 10.0, -2.0}}) {
+        const render::Camera camera = look(cam, eye, at);
+        std::vector<int32_t> surface;
+        render::Rasterizer(cam).render(*scene, camera, nullptr, &surface);
+        int near_ground = 0, through = 0;
+        for (int y = 0; y < cam.height; ++y) {
+            for (int x = 0; x < cam.width; ++x) {
+                if (0.05 / camera.ray(x, y)[2] < 5.0 && camera.ray(x, y)[2] > 0.0) {
+                    ++near_ground;
+                    through +=
+                        surface[static_cast<size_t>(y * cam.width + x)] != render::kSurfaceScan ? 1 : 0;
+                }
+            }
+        }
+        std::printf("test_render: from 5 cm above the scan: %d pixels of the ground there, %d through it\n",
+                    near_ground, through);
+        CHECK(near_ground > 30000);
+        CHECK(through == 0);
+    }
+}
+
+// The latest pictures of vehicle 1's camera, as they are handed to a video stream.
+struct Watched {
+    std::mutex mutex;
+    std::condition_variable drawn;
+    std::shared_ptr<const skysim::render::Image> image;
+    double sim_time_s{-1.0};
+};
+
+// Other vehicles in a scan's picture: the boxes that are solid of them, where the physics has them,
+// before and behind the photo as they stand. In a world without a scan the picture stays as it was.
+void test_scan_vehicles(const std::filesystem::path &dir) {
+    using namespace std::chrono_literals;
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    render::RenderService::Config cfg;
+    cfg.camera.width = 320;
+    cfg.camera.height = 240;
+    cfg.camera.pitch_deg = -20.0;
+    cfg.threads = 2;
+    cfg.fps = 100.0;
+    cfg.background_priority = false;
+    const auto scene = render::load_scene(dir.string(), 1);
+    skysim::core::World solid(::cfg());
+    solid.add_ground_plane();
+    CHECK(solid.load_ground(dir) == 1 && solid.load_tiles(dir) == 1);
+
+    // One camera on the high ground looking north at the block (north 30..36, roof 10 m up), and where
+    // the other vehicle is: before the block twice, behind it, on the ground.
+    const Vec3 eye{12.0, 10.0, -7.0};
+    const std::vector<std::pair<Vec3, bool>> places = {{{16.0, 10.3, -7.0}, true},
+                                                       {{20.0, 12.0, -6.0}, true},
+                                                       {{38.0, 10.0, -7.0}, false},
+                                                       {{20.0, 9.5, -2.075}, true}};
+    for (const bool with_scan : {true, false}) {
+        Watched watched;
+        cfg.scene = with_scan ? scene : render::load_scene("", 1);
+        cfg.video_sink = [&watched](uint32_t, std::shared_ptr<const render::Image> image, double t,
+                                    std::chrono::steady_clock::time_point, const render::CameraMode &) {
+            std::lock_guard<std::mutex> lock(watched.mutex);
+            watched.image = std::move(image);
+            watched.sim_time_s = t;
+            watched.drawn.notify_all();
+        };
+        render::RenderService service(cfg);
+        double now = 0.0;
+        // Vehicle 1's picture with these others about.
+        const auto picture = [&](const std::vector<Vec3> &others) {
+            std::vector<render::RenderService::Pose> poses(1 + others.size());
+            now += 1.0;
+            for (size_t k = 0; k < poses.size(); ++k) {
+                poses[k].vehicle_id = static_cast<uint32_t>(k + 1);
+                poses[k].position_ned = k == 0 ? eye : others[k - 1];
+                poses[k].sim_time_s = now;
+            }
+            service.publish_poses(std::move(poses));
+            std::unique_lock<std::mutex> lock(watched.mutex);
+            for (int k = 0; k < 100 && watched.sim_time_s != now; ++k) {
+                lock.unlock();
+                service.want_video(1);
+                lock.lock();
+                watched.drawn.wait_for(lock, 100ms, [&] { return watched.sim_time_s == now; });
+            }
+            CHECK(watched.sim_time_s == now);
+            return watched.image;
+        };
+        const auto alone = picture({});
+        for (const auto &[at, seen] : places) {
+            const auto got = picture({at});
+            if (!with_scan) {
+                CHECK(got->rgb == alone->rgb);
+                continue;
+            }
+            // Against the ray caster, which asks the physics what is in front.
+            skysim::core::VehicleBodyParams box;
+            box.start_pos_ned = at;
+            const uint32_t id = solid.add_vehicle(box);
+            std::vector<int32_t> surface;
+            const render::Image want = render::Renderer(cfg.camera, scene.get())
+                                           .render(solid, 0, eye, {1, 0, 0, 0}, nullptr, &surface);
+            solid.remove_vehicle(id);
+            int box_pixels = 0, right = 0, changed = 0;
+            for (size_t i = 0; i < surface.size(); ++i) {
+                int off = 0, moved = 0;
+                for (size_t c = 0; c < 3; ++c) {
+                    off = std::max(off, std::abs(got->rgb[i * 3 + c] - want.rgb[i * 3 + c]));
+                    moved = std::max(moved, std::abs(got->rgb[i * 3 + c] - alone->rgb[i * 3 + c]));
+                }
+                box_pixels += surface[i] == render::kSurfaceUnknown ? 1 : 0;
+                right += surface[i] == render::kSurfaceUnknown && off <= 1 ? 1 : 0;
+                changed += moved > 0 ? 1 : 0;
+            }
+            std::printf("test_render: a vehicle at (%g, %g, %g): %d pixels of it, %d drawn, %d changed\n",
+                        at[0], at[1], at[2], box_pixels, right, changed);
+            CHECK((box_pixels > 20) == seen);
+            CHECK(right >= box_pixels * 95 / 100);
+            CHECK(changed <= box_pixels * 105 / 100 + 2); // and nothing else of the picture is another
+        }
+        if (with_scan) {
+            // The camera holds still: its picture is drawn again when another vehicle in it moved, and
+            // sent again when one out of its sight did.
+            // (`before` is the image itself, not its pixels: one drawn again is another.)
+            const auto before = picture({places[0].first});
+            CHECK(picture({places[0].first}) == before);
+            CHECK(picture({places[0].first, {-30.0, 0.0, -9.0}}) == before);
+            CHECK(picture({places[0].first, {-30.0, 5.0, -9.0}}) == before);
+            CHECK(picture({{16.5, 10.3, -7.0}})->rgb != before->rgb);
+        }
+    }
+
+    // Seen from above on the other's dock: the vehicle lies over the marker, not the marker over it.
+    {
+        cfg.scene = scene;
+        cfg.camera.pitch_deg = -90.0;
+        render::DockMarkerSpec spec;
+        const auto docks = std::make_shared<render::DockBoard>(spec, render::DockVisibility::kAll);
+        docks->add(2, 10.0, 10.0);
+        cfg.docks = docks;
+        Watched watched;
+        cfg.video_sink = [&watched](uint32_t, std::shared_ptr<const render::Image> image, double t,
+                                    std::chrono::steady_clock::time_point, const render::CameraMode &) {
+            std::lock_guard<std::mutex> lock(watched.mutex);
+            watched.image = std::move(image);
+            watched.sim_time_s = t;
+            watched.drawn.notify_all();
+        };
+        render::RenderService service(cfg);
+        std::vector<render::RenderService::Pose> poses(2);
+        poses[0].vehicle_id = 1;
+        poses[0].position_ned = {10.0, 10.0, -5.0};
+        poses[1].vehicle_id = 2;
+        poses[1].position_ned = {10.0, 10.0, -2.075};
+        service.publish_poses(poses);
+        std::unique_lock<std::mutex> lock(watched.mutex);
+        for (int k = 0; k < 100 && !watched.image; ++k) {
+            lock.unlock();
+            service.want_video(1);
+            lock.lock();
+            watched.drawn.wait_for(lock, 100ms, [&] { return watched.image != nullptr; });
+        }
+        CHECK(watched.image != nullptr);
+        if (watched.image) {
+            const Px roof = pixel(*watched.image, 160, 120);
+            int same = 0;
+            for (int y = 112; y < 128; ++y) {
+                for (int x = 152; x < 168; ++x) {
+                    const Px p = pixel(*watched.image, x, y);
+                    same += p.r == roof.r && p.g == roof.g && p.b == roof.b ? 1 : 0;
+                }
+            }
+            std::printf(
+                "test_render: a vehicle on its dock from above: %d of 256 pixels its top's %d %d %d\n", same,
+                roof.r, roof.g, roof.b);
+            CHECK(same == 256);
+            CHECK(roof.r > 120 && std::abs(roof.r - roof.g) < 25); // plain grey, sunlit
+        }
+    }
+}
+
+// Every way a .visual can be bad: one line in the log, and that part of the scan in made-up colours,
+// exactly as if there were no picture at all.
+void test_damaged_visual(const std::filesystem::path &dir) {
+    using skysim::core::Vec3;
+    namespace render = skysim::render;
+    write_scan(dir);
+    const auto path = dir / (std::string(scan::kTile) + ".visual");
+    const scan::Visual fine = scan::small_visual(jpeg_of);
+    const scan::Bytes good = fine.bytes();
+    const auto with = [&fine](const std::function<void(scan::Visual &)> &change) {
+        scan::Visual v = fine;
+        change(v);
+        return v.bytes();
+    };
+    const auto resealed = [&good](size_t at, const auto &value) {
+        scan::Bytes b(good.begin(), good.end() - 4);
+        std::memcpy(b.data() + at, &value, sizeof(value));
+        return scan::seal(std::move(b));
+    };
+    constexpr size_t kVertices = 76, kTriangles = 80, kPages = 84;
+    const size_t page_at = 88 + fine.vertices.size() * 20 + fine.triangles.size() * 16;
+    scan::Bytes flipped = good;
+    flipped[good.size() - 100] ^= 0x01;
+    const std::vector<std::pair<const char *, scan::Bytes>> bad = {
+        {"no bytes", {}},
+        {"its head cut", scan::Bytes(good.begin(), good.begin() + 40)},
+        {"its end cut off", scan::Bytes(good.begin(), good.end() - 1000)},
+        {"a flipped bit", flipped},
+        {"version 2", fine.bytes(2)},
+        {"another format", scan::small_ground()},
+        {"more vertices than there are", resealed(kVertices, uint32_t{1000000})},
+        {"4 billion vertices", resealed(kVertices, uint32_t{0xFFFFFFFF})},
+        {"more triangles than there are", resealed(kTriangles, uint32_t{0x10000001})},
+        {"more pages than there are", resealed(kPages, uint32_t{0x7FFFFFFF})},
+        {"no pages", with([](scan::Visual &v) { v.pages.clear(); })},
+        {"a corner that is no vertex", with([](scan::Visual &v) { v.triangles[3][1] = 5000; })},
+        {"a page that is not there", with([](scan::Visual &v) { v.triangles[3][3] = 1; })},
+        {"a place that is no number", with([](scan::Visual &v) { v.vertices[2][0] = NAN; })},
+        {"a texture place that is no number", with([](scan::Visual &v) { v.vertices[2][3] = INFINITY; })},
+        {"a page 0 wide", with([](scan::Visual &v) { v.pages[0].width = 0; })},
+        {"a page 4 billion wide", with([](scan::Visual &v) { v.pages[0].width = 0xFFFFFFF0; })},
+        {"a page of another size than its JPEG", with([](scan::Visual &v) { v.pages[0].width = 128; })},
+        {"no mip levels", with([](scan::Visual &v) { v.pages[0].levels.clear(); })},
+        {"a level longer than the file", resealed(page_at + 12, uint32_t{0x7FFFFFFF})},
+        {"a level that is no JPEG",
+         with([](scan::Visual &v) { v.pages[0].levels[1] = scan::Bytes(200, 7); })},
+        {"half a JPEG", with([](scan::Visual &v) { v.pages[0].levels[0].resize(60); })},
+        {"levels in the wrong order",
+         with([](scan::Visual &v) { std::swap(v.pages[0].levels[0], v.pages[0].levels[1]); })},
+    };
+    render::CameraConfig cam;
+    cam.width = 200;
+    cam.height = 150;
+    const render::Rasterizer raster(cam);
+    const std::vector<render::Camera> cameras = {look(cam, {20, 0, -45}, {20.001, 0, 0}),
+                                                 look(cam, {5, 10, -5}, {30, 10, -5}),
+                                                 look(cam, {5, -15, -4}, {40, -5, 3})};
+    const auto pictures = [&](const render::RasterScene &scene) {
+        std::vector<render::Image> out;
+        for (const render::Camera &c : cameras) {
+            out.push_back(raster.render(scene, c, nullptr));
+        }
+        return out;
+    };
+
+    std::filesystem::remove(path);
+    std::string log;
+    const auto missing = load_logged(dir, log);
+    std::printf("test_render: no .visual: %s", log.c_str());
+    CHECK(missing->scan() != nullptr && !missing->scan()->photographed(scan::kTile));
+    CHECK(missing->drawn_count() == missing->triangle_count()); // the block is a made-up building
+    const auto made_up = pictures(*missing);
+    CHECK(looks_like_ground(pixel(made_up[0], 100, 75)));
+    // The made-up ground still lies where the scan's does: the ground in the west is 3 m down, where
+    // the block's own foot and roof and the slab have other places. Its surface is ground.
+    {
+        std::vector<int32_t> surface;
+        raster.render(*missing, cameras[0], nullptr, &surface);
+        const auto [x, y] = at_pixel(cameras[0], {33, 10, -10});
+        CHECK(surface[static_cast<size_t>(y) * 200 + static_cast<size_t>(x)] >= 0); // the roof
+        const auto [gx, gy] = at_pixel(cameras[0], {10, -10, 3});
+        CHECK(surface[static_cast<size_t>(gy) * 200 + static_cast<size_t>(gx)] == render::kSurfaceGround);
+    }
+
+    for (const auto &[what, bytes] : bad) {
+        scan::write(path, bytes);
+        const auto scene = load_logged(dir, log);
+        // The first line is about the file and says what is wrong; the other is the scan's summary.
+        const std::string first = log.substr(0, log.find('\n'));
+        std::printf("test_render: .visual with %s: %s\n", what, first.c_str());
+        CHECK(std::count(log.begin(), log.end(), '\n') == 2);
+        CHECK(first.find("scan_test_0_0.visual") != std::string::npos);
+        CHECK(scene->scan() != nullptr && !scene->scan()->photographed(scan::kTile));
+        const auto got = pictures(*scene);
+        for (size_t i = 0; i < got.size(); ++i) {
+            CHECK(got[i].rgb == made_up[i].rgb);
+        }
+    }
+
+    // A picture with no usable ground: the slab is closed there, so what is below z = 0 is under it.
+    scan::write(path, good);
+    scan::write(dir / (std::string(scan::kTile) + ".ground"), scan::Bytes(100, 1));
+    const auto scene = load_logged(dir, log);
+    CHECK(log.find("scan_test_0_0.ground") != std::string::npos);
+    const render::Image img = raster.render(*scene, cameras[0], nullptr);
+    CHECK(shows(img, cameras[0], {10, 10, -2}, scan::kRed));
+    CHECK(shows(img, cameras[0], {33, 10, -10}, scan::kYellow));
+    CHECK(!shows(img, cameras[0], {10, -10, 0}, scan::kTeal, 20));
+    CHECK(scene->ground_height(10, -10) == 0.0);
+}
+
 } // namespace
 
 int main() {
@@ -1967,6 +2700,8 @@ int main() {
             tilted = service.frame(7, tilted.seq, 2000ms); // the pass that read the old pose
         }
         CHECK(!tilted.jpeg.empty() && tilted.jpeg != next.jpeg);
+        // A pass is counted after its frame is out: by the next frame, this one's is.
+        CHECK(service.frame(7, tilted.seq, 2000ms).seq > tilted.seq);
         CHECK(service.stats().frames_drawn > busy.frames_drawn);
 
         // A vehicle that is not in the fleet never gets a frame, so asking does not wait.
@@ -2104,6 +2839,18 @@ int main() {
         CHECK(!service.frame(1, 0, std::chrono::milliseconds(2000)).jpeg.empty());
     }
 
+    {
+        const auto work = std::filesystem::temp_directory_path() / "skysim_render_scan";
+        test_scan_colours(work);
+        test_scan_depth_order(work);
+        test_scan_far_view(work);
+        test_scan_dock(work);
+        test_scan_hole(work);
+        test_scan_close(work);
+        test_scan_vehicles(work);
+        test_damaged_visual(work);
+        std::filesystem::remove_all(work);
+    }
     test_ground_cache(dir);
     test_still_camera_settles();
     test_resize();

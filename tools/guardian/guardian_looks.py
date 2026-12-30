@@ -18,6 +18,13 @@ No simulator, no SITL and no model call: it only renders and labels.
     tools/guardian/guardian_looks.py --dry-run                      # 1 frame per scene, /dev/shm
     tools/guardian/guardian_looks.py --out build/guardian_looks     # the 200-look pilot set
     tools/guardian/guardian_looks.py --validate                     # catalog + sweep checks only
+    tools/guardian/guardian_looks.py --scan world_tiles --out looks # a cooked survey scan's looks
+
+``--scan`` takes a tiles directory cooked by ``tools/cooker/scan_world.py`` as the scene in place of
+the catalog (TASK-4134): cameras all round the scan, the same sweep, frames and records. A scan
+proves where something is solid and nothing else, so that is all its records say: a hazard is the
+nearest solid point on the level path ahead, measured in the world a drone would hit; what it is,
+whether it is mapped, and the risk of a path on which nothing solid was found are null.
 
 ``--dry-run`` renders one look per scene when ``survey_still`` and ``tile_cooker`` are built
 (``cmake --build build --target survey_still tile_cooker``); without them it only validates.
@@ -33,7 +40,7 @@ import random
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +59,15 @@ ORIGIN = "bench"
 MAX_REDRAWS = 500
 # Samples per box edge for the in-view test (a 5x5x5 grid through each part's volume).
 GRID = 5
+# How far past its focus point a cruise path goes on.
+PATH_PAST_FOCUS_M = 60.0
+# A scan's looks (--scan): their scene_type, the distance between the rays that search the path, across
+# it, and how many camera placements in view of the focus point are tried for one in the open air.
+SCAN_SCENE = "scan"
+PATH_RAY_STEP_M = 0.5
+PLACEMENTS = 40
+# A sight line that ends this much short of a point still reaches it: they meet a face at two angles.
+SIGHT_TOLERANCE_M = 0.3
 
 
 class CatalogError(ValueError):
@@ -572,7 +588,7 @@ def label(look: Look, catalog: dict[str, Any], model_tag: str | None,
                                        part_corners_ne(part, look.params["heading_deg"])],
                 })
     cam = look.camera
-    path_end = path_to_ne(60.0 if scene["phase"] == "cruise" else 0.0, 0.0, h)
+    path_end = path_to_ne(PATH_PAST_FOCUS_M if scene["phase"] == "cruise" else 0.0, 0.0, h)
     record: dict[str, Any] = {
         "look_id": look.look_id,
         "scene_type": scene["type"],
@@ -605,48 +621,244 @@ def label(look: Look, catalog: dict[str, Any], model_tag: str | None,
 
 
 # --------------------------------------------------------------------------------------------
+# A cooked survey scan as the scene
+
+
+@dataclass
+class ScanLook(Look):
+    focus: tuple[float, float] = (0.0, 0.0)  # north, east: the point the path leads to
+    # The nearest solid point on the path, if any: metres ahead, metres to the right, and whether the
+    # camera sees it.
+    solid: tuple[float, float, bool] | None = None
+
+
+def load_scans(tiles: Path) -> tuple[list[dict[str, Any]], tuple[float, float, float]]:
+    """The scans of a tiles directory (scans.json, docs/SCAN_WORLD.md) and its world's origin."""
+    data = load_json(tiles / "scans.json")
+    scans = data.get("scans")
+    if data.get("version") != 1 or not isinstance(scans, list) or not scans:
+        raise CatalogError(f"{tiles}/scans.json: expected version 1 and at least one scan")
+    for scan in scans:
+        if not isinstance(scan, dict) or not isinstance(scan.get("id"), str) or not scan["id"] or "/" in scan["id"]:
+            raise CatalogError(f"{tiles}/scans.json: a scan without a usable id: {scan!r}")
+        for end in ("min", "max"):
+            corner = scan["bounds_ned"][end]
+            if len(corner) != 3:
+                raise CatalogError(f"{tiles}/scans.json: {scan['id']}: bounds_ned.{end} is not north, east, down")
+            for v in corner:
+                _number(f"{tiles}/scans.json: {scan['id']}: bounds_ned.{end}", v)
+    origin = load_json(tiles / "index.json").get("origin_wgs84")
+    if not isinstance(origin, list) or len(origin) != 3:
+        raise CatalogError(f"{tiles}/index.json: no origin_wgs84")
+    lat, lon, alt = (_number(f"{tiles}/index.json: origin_wgs84", v) for v in origin)
+    return scans, (lat, lon, alt)
+
+
+Ray = tuple[float, float, float, float, float, float, float]  # north, east, down, direction, metres
+
+
+def solid_distances(survey_still: Path, tiles: Path, rays: list[Ray]) -> list[float | None]:
+    """Metres to the first solid thing on each ray, ground included; None where there is none."""
+    text = "".join(",".join(f"{v:.6f}" for v in ray) + "\n" for ray in rays)
+    done = subprocess.run([str(survey_still), "--tiles", str(tiles), "--rays"], input=text,
+                          capture_output=True, text=True, check=False)
+    answers = done.stdout.splitlines()
+    if done.returncode != 0 or len(answers) != len(rays):
+        raise RuntimeError(f"survey_still --rays failed: {done.stderr.strip()}")
+    return [float(a) if a else None for a in answers]
+
+
+def open_air_rays(cam: Camera, top_m: float, clearance: float) -> list[Ray]:
+    """Rays that all miss when nothing solid is above the camera or within clearance of it."""
+    sky = max(top_m, -cam.down) + 10.0
+    rays: list[Ray] = [(cam.north, cam.east, -sky, 0.0, 0.0, 1.0, sky + cam.down + clearance)]
+    for k in range(8):
+        a = math.radians(45.0 * k)
+        rays.append((cam.north, cam.east, cam.down, math.cos(a), math.sin(a), 0.0, clearance))
+    return rays
+
+
+def plan_scan(scan: dict[str, Any], sweep: dict[str, Any], looks: int, half: float, survey_still: Path,
+              tiles: Path) -> list[ScanLook]:
+    """A scan's looks: the path leads to a point in the middle half of the scan, from any side; every
+    second one flies low, among the buildings, in the sweep's wall_ahead ranges, the others in its
+    general ones (altitude_m is above z = 0, the scan's ground level). Seeded like the catalog's. Then
+    what is solid on each path, measured."""
+    image, seed = sweep["image"], int(sweep["seed"])
+    lo, hi = scan["bounds_ned"]["min"], scan["bounds_ned"]["max"]
+    rng = random.Random(f"{seed}/{SCAN_SCENE}/{scan['id']}")
+    strata = {key: rng.sample(range(looks), looks) for key in (*PARAM_KEYS, "north", "east")}
+    drawn: list[list[ScanLook]] = []
+    for i in range(looks):
+        look_id = f"{SCAN_SCENE}-{scan['id']}-s{seed}-{i:03d}"
+        specs = scene_params(sweep, "wall_ahead") if i % 2 == 0 else sweep["params"]
+        placements: list[ScanLook] = []
+        for attempt in range(MAX_REDRAWS + 1):
+            stratum = {key: strata[key][i] if attempt == 0 else None for key in strata}
+            params: dict[str, Any] = {"variant": scan["id"]}
+            for key in PARAM_KEYS:
+                params[key] = _draw(specs[key], stratum[key], looks, rng)
+            params["heading_deg"] = round(params["heading_deg"] % 360.0, 1)
+            focus = tuple(_draw({"min": lo[k] + 0.25 * (hi[k] - lo[k]), "max": hi[k] - 0.25 * (hi[k] - lo[k])},
+                                stratum[key], looks, rng) for k, key in enumerate(("north", "east")))
+            cam = place_camera(params, image)
+            cam = replace(cam, north=cam.north + focus[0], east=cam.east + focus[1])
+            if cam.project(focus[0], focus[1], 0.0) is not None:
+                placements.append(ScanLook(look_id, {}, {"id": scan["id"]}, params, cam, focus=focus))
+                if len(placements) == PLACEMENTS:
+                    break
+        drawn.append(placements)
+    rays = [open_air_rays(lk.camera, -lo[2], float(sweep["clearance_m"])) for lks in drawn for lk in lks]
+    flat = iter(solid_distances(survey_still, tiles, [r for some in rays for r in some]))
+    blocked = iter([any([next(flat) is not None for _ in some]) for some in rays])
+    chosen: list[ScanLook] = []
+    for i, placements in enumerate(drawn):
+        free = [lk for lk in placements if not next(blocked)]
+        if not free:
+            raise CatalogError(f"scan {scan['id']}: look {i}: no camera placement in the open air in "
+                               f"{len(placements)} that see the focus point")
+        chosen.append(free[0])
+    measure_paths(chosen, half, survey_still, tiles)
+    return chosen
+
+
+def measure_paths(looks: list[ScanLook], half: float, survey_still: Path, tiles: Path) -> None:
+    """Finds the nearest solid point of each look's path: level rays along it at the flight altitude,
+    PATH_RAY_STEP_M apart across its width; then a sight line from the camera to that point."""
+    steps = round(half / PATH_RAY_STEP_M)
+    across = [k * half / steps for k in range(-steps, steps + 1)]
+    rays: list[Ray] = []
+    for look in looks:
+        h, cam = math.radians(look.params["heading_deg"]), look.camera
+        for cross in across:
+            n, e = path_to_ne(0.0, cross, h)
+            rays.append((cam.north + n, cam.east + e, cam.down, math.cos(h), math.sin(h), 0.0,
+                         look.params["distance_m"] + PATH_PAST_FOCUS_M))
+    answers = iter(solid_distances(survey_still, tiles, rays))
+    hits: list[tuple[ScanLook, float, float, float, Ray]] = []
+    for look in looks:
+        found = [(math.hypot(ahead, cross), ahead, cross)
+                 for cross, ahead in zip(across, [next(answers) for _ in across], strict=True) if ahead is not None]
+        if found:
+            away, ahead, cross = min(found)
+            n, e = path_to_ne(ahead, cross, math.radians(look.params["heading_deg"]))
+            sight = (look.camera.north, look.camera.east, look.camera.down, n, e, 0.0, away + 1.0)
+            hits.append((look, away, ahead, cross, sight))
+    seen = solid_distances(survey_still, tiles, [sight for *_, sight in hits])
+    for (look, away, ahead, cross, (n0, e0, down, n, e, _, _)), reach in zip(hits, seen, strict=True):
+        in_frame = look.camera.project(n0 + n, e0 + e, down) is not None
+        look.solid = (ahead, cross, in_frame and (reach is None or reach >= away - SIGHT_TOLERANCE_M))
+
+
+def scan_label(look: ScanLook, catalog: dict[str, Any], model_tag: str | None,
+               provenance: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The look's record, in the catalog looks' form. Something solid on the path is a conflict, by the
+    catalog's own rule; a path on which none was found is not proved safe, so its risk is null."""
+    blocked = look.solid is not None
+    look.scene = {"type": SCAN_SCENE, "phase": "cruise", "map_available": False,
+                  "expected_risk": "high" if blocked else None,
+                  "expected_action": "hold_and_replan" if blocked else None}
+    record = label(look, catalog, model_tag, provenance)
+    if look.solid is not None:
+        ahead, cross, seen = look.solid
+        record["hazards"] = [{
+            "id": None, "kind": None, "mapped": None, "on_path": True,
+            "distance_m": round(math.hypot(ahead, cross), 1),
+            "top_m": None, "in_view": seen, "view_fraction": None, "bbox_px": None,
+        }]
+    path_m = look.params["distance_m"] + PATH_PAST_FOCUS_M
+    n, e = path_to_ne(path_m, 0.0, math.radians(look.params["heading_deg"]))
+    record["context"]["path_ne_m"][1] = [round(look.camera.north + n, 2), round(look.camera.east + e, 2)]
+    record["context"]["path_searched"] = {
+        "length_m": round(path_m, 1), "half_width_m": float(catalog["path_half_width_m"]),
+        "at_height_m": look.params["altitude_m"], "ray_step_m": PATH_RAY_STEP_M,
+    }
+    record["scan_id"] = look.variant["id"]
+    return record
+
+
+def render_scan(looks: list[ScanLook], catalog: dict[str, Any], sweep: dict[str, Any], out: Path,
+                survey_still: Path, tiles: Path, origin: tuple[float, float, float], model_tag: str | None,
+                provenance: dict[str, Any]) -> list[dict[str, Any]]:
+    """One survey_still run per light: a scan's photos take longer to load than to draw."""
+    out.mkdir(parents=True, exist_ok=True)
+    rows: dict[str, list[str]] = {}
+    for light in sorted({look.params["light"] for look in looks}):
+        cmd = [*still_command(survey_still, out, sweep, light), "--tiles", str(tiles),
+               "--home", ",".join(str(v) for v in origin)]
+        poses = "".join(pose_line(look) for look in looks if look.params["light"] == light)
+        done = subprocess.run(cmd, input=poses, capture_output=True, text=True, check=False)
+        sys.stderr.write(done.stderr)  # which of the scan's pictures it could not use, if any
+        if done.returncode != 0:
+            raise RuntimeError(f"survey_still failed on the {light} looks")
+        rows.update((row.split(",")[0], row.split(",")) for row in done.stdout.splitlines()[1:])
+    records = []
+    for look in looks:
+        extra = {**provenance, "light_gain": sweep["lights"][look.params["light"]],
+                 "geotag": geotag(rows[f"{look.look_id}.jpg"])}
+        records.append(scan_label(look, catalog, model_tag, extra))
+        (out / f"{look.look_id}.json").write_text(json.dumps(records[-1], indent=2) + "\n")
+    write_jsonl(out, records)
+    return records
+
+
+# --------------------------------------------------------------------------------------------
 # Rendering
+
+
+def still_command(survey_still: Path, out: Path, sweep: dict[str, Any], light: str) -> list[str]:
+    image = sweep["image"]
+    return [str(survey_still), "--out", str(out), "--size", f"{int(image['width'])}x{int(image['height'])}",
+            "--hfov", str(image["hfov_deg"]), "--quality", str(image.get("quality", 90)),
+            "--range", str(image.get("range_m", 600.0)), "--seed", str(sweep.get("texture_seed", 1)),
+            "--threads", "2",
+            "--light", ",".join(str(g) for g in sweep["lights"][light])]
+
+
+def pose_line(look: Look) -> str:
+    cam = look.camera
+    return f"{look.look_id}.jpg,{cam.north:.4f},{cam.east:.4f},{cam.down:.4f},{cam.yaw_deg},{cam.pitch_deg},0\n"
+
+
+def geotag(row: list[str]) -> dict[str, float]:
+    """From one of survey_still's lines."""
+    return {"lat": float(row[1]), "lon": float(row[2]), "alt_amsl_m": float(row[3]),
+            "alt_rel_m": float(row[4]), "render_ms": float(row[8])}
+
+
+def write_jsonl(out: Path, records: list[dict[str, Any]]) -> None:
+    with open(out / "labels.jsonl", "w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def render(looks: list[Look], catalog: dict[str, Any], sweep: dict[str, Any], out: Path,
            survey_still: Path, tile_cooker: Path, model_tag: str | None,
            provenance: dict[str, Any]) -> list[dict[str, Any]]:
     out.mkdir(parents=True, exist_ok=True)
-    image = sweep["image"]
-    size = f"{int(image['width'])}x{int(image['height'])}"
     records = []
     with tempfile.TemporaryDirectory(prefix="guardian_looks_") as tmp:
         for n, look in enumerate(looks, 1):
             work = Path(tmp) / look.look_id
             work.mkdir()
             objects = look.variant.get("objects", [])
-            cmd = [str(survey_still), "--out", str(out), "--size", size,
-                   "--hfov", str(image["hfov_deg"]), "--quality", str(image.get("quality", 90)),
-                   "--range", str(image.get("range_m", 600.0)), "--seed", str(sweep.get("texture_seed", 1)),
-                   "--threads", "2",
-                   "--light", ",".join(str(g) for g in sweep["lights"][look.params["light"]])]
+            cmd = still_command(survey_still, out, sweep, look.params["light"])
             if objects:
                 (work / "scene.obj").write_text(obj_text(objects, look.params["heading_deg"]))
                 tiles = work / "tiles"
                 subprocess.run([str(tile_cooker), str(tiles), str(work / "scene.obj")], check=True,
                                stdout=subprocess.DEVNULL)
                 cmd += ["--tiles", str(tiles)]
-            cam = look.camera
-            pose = f"{look.look_id}.jpg,{cam.north:.4f},{cam.east:.4f},{cam.down:.4f},{cam.yaw_deg},{cam.pitch_deg},0\n"
-            done = subprocess.run(cmd, input=pose, capture_output=True, text=True, check=False)
+            done = subprocess.run(cmd, input=pose_line(look), capture_output=True, text=True, check=False)
             if done.returncode != 0:
                 raise RuntimeError(f"survey_still failed on {look.look_id}: {done.stderr.strip()}")
-            row = done.stdout.strip().splitlines()[-1].split(",")
-            geo = {"lat": float(row[1]), "lon": float(row[2]), "alt_amsl_m": float(row[3]),
-                   "alt_rel_m": float(row[4]), "render_ms": float(row[8])}
+            geo = geotag(done.stdout.strip().splitlines()[-1].split(","))
             extra = {**provenance, "light_gain": sweep["lights"][look.params["light"]], "geotag": geo}
             record = label(look, catalog, model_tag, extra)
             (out / f"{look.look_id}.json").write_text(json.dumps(record, indent=2) + "\n")
             records.append(record)
             print(f"[{n}/{len(looks)}] {look.look_id} {look.params}", file=sys.stderr)
-    with open(out / "labels.jsonl", "w", encoding="utf-8") as f:
-        for record in records:
-            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+    write_jsonl(out, records)
     return records
 
 
@@ -661,6 +873,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--out", type=Path, help="output directory (default for --dry-run: a /dev/shm temp dir)")
     ap.add_argument("--looks", type=int, help="total looks, split evenly over the scenes (default: sweep.looks)")
     ap.add_argument("--scene", help="only this scene type")
+    ap.add_argument("--scan", type=Path, metavar="TILES", help="a cooked survey scan (tools/cooker/scan_world.py) as "
+                    "the scene in place of the catalog; labels say only what is solid on the path")
     ap.add_argument("--model-tag", help="model the looks are for, written as model_tag (default null)")
     ap.add_argument("--build-dir", type=Path, default=REPO / "build", help="where survey_still is built")
     ap.add_argument("--survey-still", type=Path, help="survey_still binary (default: in --build-dir)")
@@ -673,9 +887,51 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = ap.parse_args(argv)
     if args.looks is not None and args.looks < 1:
         ap.error("--looks must be at least 1")
+    if args.scan is not None and (args.scene or args.validate or args.plan):
+        ap.error("--scene, --validate and --plan are the catalog's; a scan's looks are measured as they are planned")
     if not (args.dry_run or args.validate or args.plan) and args.out is None:
         ap.error("--out is required to render the sweep")
     return args
+
+
+def output_dir(args: argparse.Namespace) -> Path | None:
+    """Where the looks go; None, with a word on why, when that already holds something."""
+    if args.out is not None and args.out.exists() and any(args.out.iterdir()):
+        print(f"guardian_looks: {args.out} is not empty; give a new directory, so that labels.jsonl "
+              "lists every frame in it", file=sys.stderr)
+        return None
+    return args.out or Path(tempfile.mkdtemp(prefix="guardian_dry_run_", dir="/dev/shm"
+                                             if Path("/dev/shm").is_dir() else None))
+
+
+def provenance_of(args: argparse.Namespace, sweep: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "renderer": "survey_still",
+        "texture_seed": sweep.get("texture_seed", 1),
+        "catalog_sha256": sha256(args.catalog),
+        "sweep_sha256": sha256(args.sweep),
+    }
+
+
+def main_scan(args: argparse.Namespace, catalog: dict[str, Any], sweep: dict[str, Any]) -> int:
+    survey_still = args.survey_still or args.build_dir / "survey_still"
+    if not survey_still.is_file():
+        print(f"guardian_looks: not built: {survey_still} (cmake --build build --target survey_still)",
+              file=sys.stderr)
+        return 2
+    scans, origin = load_scans(args.scan)
+    out = output_dir(args)
+    if out is None:
+        return 2
+    counts = allocation([s["id"] for s in scans], len(scans) if args.dry_run else args.looks or int(sweep["looks"]))
+    half = float(catalog["path_half_width_m"])
+    looks = [look for scan in scans if counts[scan["id"]]
+             for look in plan_scan(scan, sweep, counts[scan["id"]], half, survey_still, args.scan)]
+    records = render_scan(looks, catalog, sweep, out, survey_still, args.scan, origin, args.model_tag,
+                          provenance_of(args, sweep))
+    print(f"wrote {len(records)} looks to {out}: {sum(bool(r['hazards']) for r in records)} with something solid "
+          "on the path")
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -683,6 +939,8 @@ def main(argv: list[str]) -> int:
     try:
         catalog, sweep = load_json(args.catalog), load_json(args.sweep)
         notes = validate(catalog, sweep)
+        if args.scan is not None:
+            return main_scan(args, catalog, sweep)
         if args.validate:
             looks = plan(catalog, sweep, looks=args.looks, only=args.scene)
             print(f"ok: {len(catalog['scenes'])} scene types, {len(looks)} looks planned")
@@ -693,6 +951,9 @@ def main(argv: list[str]) -> int:
     except (CatalogError, OSError, json.JSONDecodeError, TypeError, KeyError, AttributeError) as e:
         print(f"guardian_looks: {e}", file=sys.stderr)
         return 2
+    except RuntimeError as e:  # survey_still, on a scan
+        print(f"guardian_looks: {e}", file=sys.stderr)
+        return 1
     if args.plan:
         for look in looks:
             print(json.dumps(label(look, catalog, args.model_tag), separators=(",", ":")))
@@ -709,18 +970,10 @@ def main(argv: list[str]) -> int:
         print(f"guardian_looks: not built: {', '.join(missing)} "
               "(cmake --build build --target survey_still tile_cooker)", file=sys.stderr)
         return 2
-    if args.out is not None and args.out.exists() and any(args.out.iterdir()):
-        print(f"guardian_looks: {args.out} is not empty; give a new directory, so that labels.jsonl "
-              "lists every frame in it", file=sys.stderr)
+    out = output_dir(args)
+    if out is None:
         return 2
-    out = args.out or Path(tempfile.mkdtemp(prefix="guardian_dry_run_", dir="/dev/shm"
-                                            if Path("/dev/shm").is_dir() else None))
-    provenance = {
-        "renderer": "survey_still",
-        "texture_seed": sweep.get("texture_seed", 1),
-        "catalog_sha256": sha256(args.catalog),
-        "sweep_sha256": sha256(args.sweep),
-    }
+    provenance = provenance_of(args, sweep)
     try:
         records = render(looks, catalog, sweep, out, survey_still, tile_cooker, args.model_tag, provenance)
     except (subprocess.CalledProcessError, RuntimeError, OSError) as e:

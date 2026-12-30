@@ -3,9 +3,10 @@
 
 The catalog and sweep as committed: seven scene types, ground truth that follows from the
 geometry, a seeded plan whose must-see objects are in the picture. Validation rejects the
-inconsistent catalogs it should. The label writer emits the lake label table's fields. The
+inconsistent catalogs it should. The label writer emits the lake label table's fields. A cooked
+scan as the scene (--scan, TASK-4134) is labelled with what was measured and nothing more. The
 renderer is stubbed, so no build is needed; given a built survey_still as the first argument it
-also checks the --light gain on the real one.
+also checks the --light gain and the --rays answers of the real one.
 
 Run: python3 tests/guardian_looks_test.py [path/to/survey_still]
 """
@@ -425,6 +426,115 @@ class WriterTest(unittest.TestCase):
         self.assertIn("panic", err.getvalue())
 
 
+STUB_SCAN_STILL = """#!/usr/bin/env python3
+# A world with one solid thing in it: a block 12 m high from north 0 to north 10, endless east and west.
+import json, os, sys
+args, lines = sys.argv[1:], sys.stdin.read().splitlines()
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write(json.dumps({"args": args, "lines": lines}) + "\\n")
+def ray(n, e, d, dn, de, dd, most):
+    if dd > 0:
+        hit = (-12.0 if 0 <= n <= 10 else 0.0) - d
+    elif d <= -12 or (n - 5) * dn >= 0 and not 0 <= n <= 10:
+        return ""
+    else:
+        hit = 0.0 if 0 <= n <= 10 else ((0 if n < 0 else 10) - n) / dn
+    return f"{hit:.3f}" if 0 <= hit <= most else ""
+if "--rays" in args:
+    print("\\n".join(ray(*map(float, line.split(","))) for line in lines))
+else:
+    print("name,lat,lon,alt_amsl,alt_rel,yaw,pitch,roll,render_ms")
+    for line in lines:
+        name = line.split(",")[0]
+        open(os.path.join(args[args.index("--out") + 1], name), "wb").write(b"\\xff\\xd8stub\\xff\\xd9")
+        print(name + ",10.5,20.5,30.0,30.0,10.0,-5.0,0.0,12.5")
+"""
+
+
+class ScanTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.still, self.log, self.tiles = self.tmp / "survey_still", self.tmp / "stub.log", self.tmp / "tiles"
+        self.still.write_text(STUB_SCAN_STILL)
+        self.still.chmod(0o755)
+        os.environ["STUB_LOG"] = str(self.log)
+        self.tiles.mkdir()
+        (self.tiles / "index.json").write_text(json.dumps({"origin_wgs84": [10.0, 20.5, 90.0], "tiles": []}))
+        self.scans([{"id": "yard", "bounds_ned": {"min": [-60.0, -50.0, -12.0], "max": [60.0, 50.0, 0.4]}}])
+
+    def scans(self, scans: list, version: int = 1) -> None:
+        (self.tiles / "scans.json").write_text(json.dumps({"version": version, "scans": scans}))
+
+    def run_main(self, *extra: str) -> tuple[int, str]:
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            rc = gl.main(["--scan", str(self.tiles), "--survey-still", str(self.still), *extra])
+        return rc, err.getvalue()
+
+    def rows(self, out: str) -> list[dict]:
+        rc, err = self.run_main("--out", str(self.tmp / out), "--looks", "40", "--model-tag", "m")
+        self.assertEqual(rc, 0, err)
+        return [json.loads(ln) for ln in (self.tmp / out / "labels.jsonl").read_text().splitlines()]
+
+    def test_records_say_what_was_measured_and_no_more(self) -> None:
+        rows = self.rows("a")
+        self.assertEqual(len({r["look_id"] for r in rows}), 40)
+        blocked = 0
+        for r in rows:
+            self.assertEqual(list(r)[:len(LABEL_FIELDS)], LABEL_FIELDS)
+            self.assertEqual((r["scan_id"], r["scene_type"], r["label_source"]), ("yard", "scan", "sim_truth"))
+            self.assertEqual(set(r["params"]), {"variant", *gl.PARAM_KEYS})
+            self.assertIsNone(r["mapped"])
+            self.assertTrue((self.tmp / "a" / r["frame"]).is_file())
+            self.assertEqual(json.loads((self.tmp / "a" / f"{r['look_id']}.json").read_text()), r)
+            p, cam = r["params"], r["context"]["camera_ned_m"]
+            north = math.cos(math.radians(p["heading_deg"]))
+            off = -cam["north"] if cam["north"] < 0 else cam["north"] - 10.0
+            # The camera is in the open: 2 m from the block, and over it only as high above it.
+            self.assertFalse(p["altitude_m"] < (14.0 if off < 0.0 else 12.0) and off < 2.0, (off, p))
+            ahead = off / abs(north) if north * cam["north"] < 0 else math.inf
+            if p["altitude_m"] < 12.0 and ahead < p["distance_m"] + 60.0:
+                blocked += 1
+                (h,) = r["hazards"]
+                self.assertTrue(off - 0.1 <= h["distance_m"] <= ahead + 0.1, (h, off, ahead))
+                self.assertEqual((r["expected_risk"], r["expected_action"]), ("high", "hold_and_replan"))
+                self.assertIs(h["on_path"], True)
+                self.assertIsInstance(h["in_view"], bool)
+                for unproved in ("id", "kind", "mapped", "top_m", "view_fraction", "bbox_px"):
+                    self.assertIsNone(h[unproved], unproved)
+            elif p["altitude_m"] >= 12.0:
+                self.assertEqual((r["hazards"], r["expected_risk"], r["expected_action"]), ([], None, None))
+        self.assertGreater(blocked, 5)
+        self.assertEqual([r["params"] for r in self.rows("b")], [r["params"] for r in rows])  # seeded
+
+    def test_one_render_per_light_from_the_worlds_origin(self) -> None:
+        rows = {r["frame"]: r for r in self.rows("a")}
+        lights = gl.load_json(gl.DEFAULT_SWEEP)["lights"]
+        calls = [c for c in map(json.loads, self.log.read_text().splitlines()) if "--rays" not in c["args"]]
+        self.assertEqual(len(calls), len(lights))
+        for call in calls:
+            args = dict(zip(call["args"][::2], call["args"][1::2], strict=True))
+            self.assertEqual((args["--tiles"], args["--home"]), (str(self.tiles), "10.0,20.5,90.0"))
+            for line in call["lines"]:
+                r = rows.pop(line.split(",")[0])
+                self.assertEqual(args["--light"], ",".join(str(g) for g in lights[r["params"]["light"]]))
+                self.assertEqual(r["context"]["light_gain"], lights[r["params"]["light"]])
+                self.assertAlmostEqual(float(line.split(",")[3]), -r["params"]["altitude_m"], places=3)
+        self.assertEqual(rows, {})
+
+    def test_refuses_what_it_cannot_use(self) -> None:
+        bounds = {"min": [-60.0, -50.0, -12.0], "max": [60.0, 50.0, 0.4]}
+        for scans, version in (([], 1), ([{"id": "yard", "bounds_ned": bounds}], 2), ([{"id": "a/b", "bounds_ned": bounds}], 1),
+                               ([{"id": "yard"}], 1), ([{"id": "yard", "bounds_ned": {**bounds, "max": [1.0, None, 0.0]}}], 1)):
+            self.scans(scans, version)
+            self.assertEqual(self.run_main("--out", str(self.tmp / "none"))[0], 2, scans)
+        self.assertFalse((self.tmp / "none").exists())
+        for other in ("--validate", "--plan"):
+            with self.assertRaises(SystemExit):
+                self.run_main(other)
+
+
 class SurveyStillLightTest(unittest.TestCase):
     """survey_still --light: 1,1,1 is the untouched frame; other gains change it; bad gains are 2."""
 
@@ -453,6 +563,14 @@ class SurveyStillLightTest(unittest.TestCase):
         self.assertEqual(frames["plain"], frames["one"])
         self.assertNotEqual(frames["plain"], frames["dusk"])
         self.assertLess(len(frames["dark"]), len(frames["plain"]) // 2)
+
+    def test_rays(self) -> None:
+        still = os.environ["GUARDIAN_SURVEY_STILL"]
+        for text, rc, out in (("0,0,-30,0,0,1,100\n0,0,-30,0,0,-1,100\n0,0,-30,0,3,3,100\n0,0,-30,0,0,1,29\n", 0,
+                               "30.000\n\n42.426\n\n"),
+                              ("0,0,-30,0,0,0,100\n", 2, ""), ("0,0,-30,0,0,1\n", 2, ""), ("0,0,-30x,0,0,1,9\n", 2, "")):
+            done = subprocess.run([still, "--rays"], input=text, capture_output=True, text=True, check=False)
+            self.assertEqual((done.returncode, done.stdout), (rc, out), text)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,10 @@
 // vertices are converted to Jolt axes here (ENU -> Jolt is the cyclic map (y,z,x), a proper
 // rotation, so winding/outwardness is preserved). See docs/DESIGN.md "Terrain".
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace skysim::terrain {
 
@@ -19,5 +21,10 @@ struct CookResult {
 // Returns false and fills *error on failure. No exceptions cross this boundary.
 bool cook_obj_tile(const std::filesystem::path &obj_in, const std::filesystem::path &jshape_out,
                    CookResult *result, std::string *error);
+
+// The same from a mesh in memory (a survey scan's solid part, TASK-4134).
+bool cook_mesh_tile(const std::vector<std::array<double, 3>> &verts_enu,
+                    const std::vector<std::array<uint32_t, 3>> &triangles,
+                    const std::filesystem::path &jshape_out, CookResult *result, std::string *error);
 
 } // namespace skysim::terrain

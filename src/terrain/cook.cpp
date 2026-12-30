@@ -41,6 +41,42 @@ JPH::Float3 enu_to_jolt(double e, double n, double u) {
 // Jolt (n, u, e) -> NED (n, e, -u), for the AABB bookkeeping.
 std::array<double, 3> jolt_to_ned(const JPH::Vec3 &j) { return {j.GetX(), j.GetZ(), -j.GetY()}; }
 
+bool cook_triangles(const JPH::TriangleList &tris, const std::filesystem::path &jshape_out,
+                    CookResult *result, std::string *error) {
+    JPH::MeshShapeSettings settings(tris);
+    JPH::Shape::ShapeResult shape_result = settings.Create();
+    if (shape_result.HasError()) {
+        *error = "MeshShape: " + std::string(shape_result.GetError().c_str());
+        return false;
+    }
+
+    std::ofstream out(jshape_out, std::ios::binary);
+    if (!out) {
+        *error = "cannot write " + jshape_out.string();
+        return false;
+    }
+    JPH::StreamOutWrapper stream(out);
+    shape_result.Get()->SaveBinaryState(stream);
+    out.close();
+    if (!out) {
+        *error = "cannot write " + jshape_out.string();
+        return false;
+    }
+
+    if (result != nullptr) {
+        result->triangles = tris.size();
+        const JPH::AABox box = shape_result.Get()->GetLocalBounds();
+        // Jolt AABB corners -> NED (note: NED z flips, so min/max swap on that axis).
+        const auto a = jolt_to_ned(box.mMin);
+        const auto b = jolt_to_ned(box.mMax);
+        for (int k = 0; k < 3; ++k) {
+            result->aabb_min_ned[k] = std::min(a[k], b[k]);
+            result->aabb_max_ned[k] = std::max(a[k], b[k]);
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool cook_obj_tile(const std::filesystem::path &obj_in, const std::filesystem::path &jshape_out,
@@ -95,33 +131,21 @@ bool cook_obj_tile(const std::filesystem::path &obj_in, const std::filesystem::p
         return false;
     }
 
-    JPH::MeshShapeSettings settings(tris);
-    JPH::Shape::ShapeResult shape_result = settings.Create();
-    if (shape_result.HasError()) {
-        *error = "MeshShape: " + std::string(shape_result.GetError().c_str());
-        return false;
-    }
+    return cook_triangles(tris, jshape_out, result, error);
+}
 
-    std::ofstream out(jshape_out, std::ios::binary);
-    if (!out) {
-        *error = "cannot write " + jshape_out.string();
-        return false;
+bool cook_mesh_tile(const std::vector<std::array<double, 3>> &verts_enu,
+                    const std::vector<std::array<uint32_t, 3>> &triangles,
+                    const std::filesystem::path &jshape_out, CookResult *result, std::string *error) {
+    init_jolt_once();
+    const auto at = [&verts_enu](uint32_t v) {
+        return enu_to_jolt(verts_enu[v][0], verts_enu[v][1], verts_enu[v][2]);
+    };
+    JPH::TriangleList tris;
+    for (const auto &t : triangles) {
+        tris.push_back(JPH::Triangle(at(t[0]), at(t[1]), at(t[2])));
     }
-    JPH::StreamOutWrapper stream(out);
-    shape_result.Get()->SaveBinaryState(stream);
-
-    if (result != nullptr) {
-        result->triangles = tris.size();
-        const JPH::AABox box = shape_result.Get()->GetLocalBounds();
-        // Jolt AABB corners -> NED (note: NED z flips, so min/max swap on that axis).
-        const auto a = jolt_to_ned(box.mMin);
-        const auto b = jolt_to_ned(box.mMax);
-        for (int k = 0; k < 3; ++k) {
-            result->aabb_min_ned[k] = std::min(a[k], b[k]);
-            result->aabb_max_ned[k] = std::max(a[k], b[k]);
-        }
-    }
-    return true;
+    return cook_triangles(tris, jshape_out, result, error);
 }
 
 } // namespace skysim::terrain

@@ -2,6 +2,7 @@
 
 #include "render/jpeg.h"
 #include "render/resize.h"
+#include "render/scan_raster.h"
 #include "render/still.h"
 
 #include <algorithm>
@@ -21,7 +22,7 @@ namespace {
 // millionths of a pixel even at the nearest ground the camera sees (0.1 m off a parked quad's
 // camera, 640 px wide), so nothing a viewer could see is skipped. The comparison is always
 // against the pose last drawn, so a slow creep adds up and gets drawn.
-bool same_pose(const RenderService::Pose &a, const RenderService::Pose &b) {
+template <typename Placed> bool same_place(const Placed &a, const Placed &b) {
     constexpr double kPositionM = 1e-9;
     constexpr double kQuat = 1e-12;
     for (size_t k = 0; k < 3; ++k) {
@@ -34,10 +35,31 @@ bool same_pose(const RenderService::Pose &a, const RenderService::Pose &b) {
             return false;
         }
     }
+    return true;
+}
+
+bool same_pose(const RenderService::Pose &a, const RenderService::Pose &b) {
+    if (!same_place(a, b)) {
+        return false;
+    }
     // A gimbal that moves while the vehicle holds still is a different picture (TASK-2548).
     constexpr double kGimbalRad = 1e-9;
     return a.gimbal == b.gimbal && std::fabs(a.gimbal_pitch_rad - b.gimbal_pitch_rad) <= kGimbalRad &&
            std::fabs(a.gimbal_yaw_rad - b.gimbal_yaw_rad) <= kGimbalRad;
+}
+
+// The other vehicles in a camera's shot, in a scene that shows them (one with a survey scan).
+std::vector<VehicleBox> others_in_shot(const RasterScene &scene, const Camera &camera,
+                                       const std::vector<RenderService::Pose> &fleet, uint32_t self) {
+    std::vector<VehicleBox> out;
+    for (const RenderService::Pose &p : fleet) {
+        const core::Vec3 &half = p.half_extents_frd;
+        if (scene.scan() != nullptr && p.vehicle_id != self &&
+            in_shot(camera, p.position_ned, std::hypot(half[0], half[1], half[2]))) {
+            out.push_back({p.position_ned, p.quat_ned_frd, half});
+        }
+    }
+    return out;
 }
 
 double ms_between(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
@@ -71,8 +93,8 @@ bool moved(const RenderService::Pose &a, const RenderService::Pose &b) {
            std::fabs(a.gimbal_yaw_rad - b.gimbal_yaw_rad) > kTurnRad;
 }
 
-// On the ground: the dock and the landing zone are measured from the ground plane (NED z = 0, where
-// the markers lie), and a quad resting on it has its centre 0.07 m up (its collision box's half
+// On the ground: the dock and the landing zone are measured from the ground (NED z = 0, or a scan's own
+// ground, where the markers lie), and a quad resting on it has its centre 0.07 m up (its collision box's half
 // height; World), give or take a tilt. Only a vehicle this low can be at rest, and one above it is
 // off the ground: a hover over the dock, even at 0.2 m, keeps the landing mode however still it
 // holds.
@@ -633,6 +655,7 @@ void RenderService::run() {
     struct Drawn {
         Pose pose;
         std::shared_ptr<const GroundMarkers> markers; // the dock markers it was drawn with
+        std::vector<VehicleBox> vehicles;             // ... and the other vehicles in shot
         std::shared_ptr<const Image> image;           // at the picture size
         int drawn_width{0};                           // the size it was drawn at
         int drawn_height{0};
@@ -746,7 +769,9 @@ void RenderService::run() {
             const double dn = pose.position_ned[0] - dock_n;
             const double de = pose.position_ned[1] - dock_e;
             const double distance = std::sqrt(dn * dn + de * de);
-            const double height = -pose.position_ned[2];
+            // Above the ground it is over: the scanned one where there is one (TASK-4134).
+            const double height =
+                -pose.position_ned[2] - scene_->ground_height(pose.position_ned[0], pose.position_ned[1]);
             const double margin = std::max(cfg_.landing_margin_m, 0.0);
             places[pose.vehicle_id] = {
                 distance <= cfg_.landing_radius_m && height <= cfg_.landing_height_m,
@@ -961,23 +986,26 @@ void RenderService::run() {
             Drawn &d = last[pose->vehicle_id];
             const CameraMode &mode = w.draw.mode;
             const std::pair<int, int> &picture = w.draw.picture;
+            CameraConfig cam = cfg_.camera;
+            cam.width = mode.width;
+            cam.height = mode.height;
+            const Camera camera = pose->gimbal
+                                      ? Camera::on_gimbal(cam, pose->position_ned, pose->quat_ned_frd,
+                                                          pose->gimbal_yaw_rad, pose->gimbal_pitch_rad)
+                                      : Camera(cam, pose->position_ned, pose->quat_ned_frd);
+            std::vector<VehicleBox> vehicles = others_in_shot(*scene_, camera, poses, pose->vehicle_id);
             if (d.image && d.whole && same_pose(d.pose, *pose) && d.markers == markers &&
+                std::equal(d.vehicles.begin(), d.vehicles.end(), vehicles.begin(), vehicles.end(),
+                           same_place<VehicleBox>) &&
                 d.drawn_width == mode.width && d.drawn_height == mode.height &&
                 d.image->width == picture.first && d.image->height == picture.second) {
                 ++pass.reused;
                 ++t.reused;
             } else {
                 const auto t0 = Clock::now();
-                CameraConfig cam = cfg_.camera;
-                cam.width = mode.width;
-                cam.height = mode.height;
-                const Camera camera = pose->gimbal
-                                          ? Camera::on_gimbal(cam, pose->position_ned, pose->quat_ned_frd,
-                                                              pose->gimbal_yaw_rad, pose->gimbal_pitch_rad)
-                                          : Camera(cam, pose->position_ned, pose->quat_ned_frd);
                 const Rasterizer raster(cam);
                 Image image = raster.render(*scene_, camera, pool_.get(), nullptr, true, markers.get(),
-                                            ground_.get(), docks.get());
+                                            ground_.get(), docks.get(), &vehicles);
                 if (mode.width != picture.first || mode.height != picture.second) {
                     // Drawn smaller (or larger) than the picture: every frame of a vehicle is its
                     // picture's size, whatever mode drew it.
@@ -988,6 +1016,7 @@ void RenderService::run() {
                 d.drawn_height = mode.height;
                 d.pose = *pose;
                 d.markers = markers;
+                d.vehicles = std::move(vehicles);
                 d.jpeg.clear();
                 if (ground_) {
                     ground_->evict(); // between frames: no sampler of the cache is in use

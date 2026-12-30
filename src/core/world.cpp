@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
@@ -33,6 +34,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/scan_files.h"
 #include "core/world.h"
 
 namespace skysim::core {
@@ -186,6 +188,11 @@ struct World::Impl {
     std::unordered_map<uint32_t, VehicleEntry> vehicles;
     std::vector<JPH::BodyID> static_bodies;
     JPH::BodyID ground_body; // also in static_bodies; kept apart so drawing can name it
+    std::unordered_map<uint32_t, uint32_t> tile_of_body; // load_tiles(): body -> 1 + index into tile_names
+    std::vector<std::string> tile_names;
+    // Scanned ground (TASK-4134): its bodies are neither tiles nor in static_bodies.
+    std::shared_ptr<const GroundMap> scan_ground;
+    std::unordered_set<uint32_t> scan_ground_bodies;
     std::unordered_map<uint32_t, JPH::BodyID> static_tiles; // streamed (M5)
     // Body indices of resident tiles, so contact attribution can distinguish a
     // building strike from an ordinary ground touch without a linear scan.
@@ -213,10 +220,49 @@ struct World::Impl {
     JPH::BodyInterface &bodies() { return physics->GetBodyInterface(); }
     const JPH::BodyInterface &bodies() const { return physics->GetBodyInterface(); }
 
-    // NarrowPhaseQuery::CastRay's closest hit, passing over a tile's faces inside a clearing.
+    // A static body with the ground's and the tiles' surface.
+    JPH::BodyID add_static(const JPH::Shape *shape, JPH::RVec3Arg position) {
+        JPH::BodyCreationSettings s(shape, position, JPH::Quat::sIdentity(), JPH::EMotionType::Static,
+                                    object_layers::kStatic);
+        s.mFriction = 0.8f;
+        s.mRestitution = 0.0f;
+        return bodies().CreateAndAddBody(s, JPH::EActivation::DontActivate);
+    }
+
+    // The closest hit of a ray.
     bool cast_ray(const JPH::RRayCast &ray, JPH::RayCastResult &hit,
                   const JPH::BroadPhaseLayerFilter &bp_filter, const JPH::ObjectLayerFilter &object_filter,
                   const JPH::BodyFilter &body_filter) const {
+        const bool found = cast_ray_once(ray, hit, bp_filter, object_filter, body_filter);
+        // A ray within a rounding error of the line two of the scanned ground's triangles share can pass
+        // between them, and a rangefinder looking straight down from a whole metre is on such a line. One
+        // that started above the ground and ended under it did: it is cast again a millimetre beside it,
+        // off every line of the grid.
+        if (scan_ground && height_above_ground(ray.mOrigin) > 0.0 &&
+            height_above_ground(ray.GetPointOnRay(found ? hit.mFraction : 1.0f)) < -0.01) {
+            JPH::RRayCast beside = ray;
+            beside.mOrigin += to_jolt(Vec3{0.0013, 0.0007, 0.0});
+            JPH::RayCastResult again;
+            if (cast_ray_once(beside, again, bp_filter, object_filter, body_filter) &&
+                again.mFraction < hit.mFraction) {
+                hit = again;
+                return true;
+            }
+        }
+        return found;
+    }
+
+    double height_above_ground(JPH::RVec3Arg p) const {
+        const Vec3 ned = from_jolt(JPH::Vec3(p));
+        const double ground = scan_ground->height(ned[0], ned[1]);
+        return -ned[2] - (std::isnan(ground) ? 0.0 : ground);
+    }
+
+    // NarrowPhaseQuery::CastRay's closest hit, passing over a tile's faces inside a clearing.
+    bool cast_ray_once(const JPH::RRayCast &ray, JPH::RayCastResult &hit,
+                       const JPH::BroadPhaseLayerFilter &bp_filter,
+                       const JPH::ObjectLayerFilter &object_filter,
+                       const JPH::BodyFilter &body_filter) const {
         if (clearings.empty()) {
             return physics->GetNarrowPhaseQuery().CastRay(ray, hit, bp_filter, object_filter, body_filter);
         }
@@ -295,8 +341,9 @@ World::World(const WorldConfig &cfg) : impl_(std::make_unique<Impl>()), dt_s_(cf
 World::~World() = default;
 
 void World::add_ground_plane() {
-    // 4 km x 4 km slab whose top face is NED z = 0.
-    JPH::BoxShapeSettings shape_settings(JPH::Vec3(2000.0f, 1.0f, 2000.0f));
+    // A square slab whose top face is NED z = 0.
+    static constexpr auto kHalf = static_cast<float>(kGroundHalfM);
+    JPH::BoxShapeSettings shape_settings(JPH::Vec3(kHalf, 1.0f, kHalf));
     auto shape = shape_settings.Create();
     JPH::BodyCreationSettings s(shape.Get(), JPH::RVec3(0.0f, -1.0f, 0.0f), JPH::Quat::sIdentity(),
                                 JPH::EMotionType::Static, object_layers::kStatic);
@@ -329,6 +376,136 @@ JPH::BodyID create_tile_body(JPH::BodyInterface &bodies, const std::filesystem::
 }
 } // namespace
 
+namespace {
+
+// The ground slab without the rectangles of the scanned grids: boxes over what is left of it, their
+// tops at z = 0 as the whole slab's. (Inside a grid's rectangle, GroundMap::flat closes the plane.)
+void cut_slab(const GroundMap &ground, JPH::StaticCompoundShapeSettings &slab) {
+    static constexpr double kHalf = World::kGroundHalfM;
+    // Neighbouring grids meet to within what their origins and steps round off: a millimetre's grid
+    // makes one line of the two.
+    const auto snap = [](double v) { return std::clamp(std::round(v * 1000.0) / 1000.0, -kHalf, kHalf); };
+    std::vector<double> ns{-kHalf, kHalf};
+    std::vector<double> es{-kHalf, kHalf};
+    for (const GroundGrid &g : ground.grids()) {
+        ns.push_back(snap(g.north0));
+        ns.push_back(snap(g.north1()));
+        es.push_back(snap(g.east0));
+        es.push_back(snap(g.east1()));
+    }
+    for (std::vector<double> *v : {&ns, &es}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+    }
+    const auto add = [&slab](double n0, double n1, double e0, double e1) {
+        const JPH::Vec3 half(static_cast<float>((n1 - n0) * 0.5), 1.0f, static_cast<float>((e1 - e0) * 0.5));
+        const JPH::Vec3 centre(static_cast<float>((n0 + n1) * 0.5), 0.0f,
+                               static_cast<float>((e0 + e1) * 0.5));
+        // No convex radius: rounded edges would leave a groove where two boxes meet.
+        slab.AddShape(centre, JPH::Quat::sIdentity(), new JPH::BoxShapeSettings(half, 0.0f));
+    };
+    for (size_t i = 0; i + 1 < ns.size(); ++i) {
+        const double n = (ns[i] + ns[i + 1]) * 0.5;
+        double from = 0.0;
+        bool open = false;
+        for (size_t j = 0; j + 1 < es.size(); ++j) {
+            const double e = (es[j] + es[j + 1]) * 0.5;
+            const bool scanned =
+                std::any_of(ground.grids().begin(), ground.grids().end(), [&](const GroundGrid &g) {
+                    return n > g.north0 && n < g.north1() && e > g.east0 && e < g.east1();
+                });
+            if (!scanned && !open) {
+                from = es[j];
+            } else if (scanned && open) {
+                add(ns[i], ns[i + 1], from, es[j]);
+            }
+            open = !scanned;
+        }
+        if (open) {
+            add(ns[i], ns[i + 1], from, kHalf);
+        }
+    }
+}
+
+// One grid's ground, the steps at its edges and the plane where it has none, as one mesh.
+JPH::ShapeSettings::ShapeResult ground_shape(const GroundMap &ground, size_t g) {
+    JPH::VertexList vertices;
+    JPH::IndexedTriangleList triangles;
+    for (const GroundMap::Mesh &m : {ground.relief(g), ground.skirt(g), ground.flat(g)}) {
+        const auto base = static_cast<uint32_t>(vertices.size());
+        for (const Vec3 &v : m.vertices) {
+            const JPH::Vec3 j = to_jolt(v);
+            vertices.push_back({j.GetX(), j.GetY(), j.GetZ()});
+        }
+        for (const auto &t : m.triangles) {
+            triangles.push_back({base + t[0], base + t[1], base + t[2]});
+        }
+    }
+    return JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
+}
+
+} // namespace
+
+size_t World::load_ground(const std::filesystem::path &dir) {
+    if (impl_->scan_ground) {
+        return impl_->scan_ground->grids().size();
+    }
+    auto ground = GroundMap::load(dir);
+    if (!ground) {
+        return 0;
+    }
+    // Everything is built before anything is changed: ground without a slab under it, or the other way
+    // round, would be worse than the flat ground.
+    std::vector<JPH::ShapeRefC> shapes;
+    for (size_t g = 0; g < ground->grids().size(); ++g) {
+        const auto shape = ground_shape(*ground, g);
+        if (shape.HasError()) {
+            std::fprintf(stderr, "world: scan ground %s: %s; no scanned ground\n",
+                         ground->grids()[g].name.c_str(), shape.GetError().c_str());
+            return 0;
+        }
+        shapes.push_back(shape.Get());
+    }
+    if (!impl_->ground_body.IsInvalid()) {
+        JPH::StaticCompoundShapeSettings slab;
+        cut_slab(*ground, slab);
+        JPH::ShapeRefC shape;
+        if (!slab.mSubShapes.empty()) { // else the scan is wider than the slab: nothing is left of it
+            const auto cut = slab.Create();
+            if (cut.HasError()) {
+                std::fprintf(stderr, "world: scan ground: slab: %s; no scanned ground\n",
+                             cut.GetError().c_str());
+                return 0;
+            }
+            shape = cut.Get();
+        }
+        std::erase(impl_->static_bodies, impl_->ground_body);
+        impl_->bodies().RemoveBody(impl_->ground_body);
+        impl_->bodies().DestroyBody(impl_->ground_body);
+        impl_->ground_body = {};
+        if (shape != nullptr) {
+            impl_->ground_body = impl_->add_static(shape, JPH::RVec3(0.0f, -1.0f, 0.0f));
+            impl_->static_bodies.push_back(impl_->ground_body);
+        }
+    }
+    for (const JPH::ShapeRefC &shape : shapes) {
+        impl_->scan_ground_bodies.insert(
+            impl_->add_static(shape, JPH::RVec3::sZero()).GetIndexAndSequenceNumber());
+    }
+    impl_->scan_ground = std::move(ground);
+    impl_->physics->OptimizeBroadPhase();
+    return shapes.size();
+}
+
+const std::shared_ptr<const GroundMap> &World::ground() const { return impl_->scan_ground; }
+
+double World::ground_height(double north_m, double east_m) const {
+    const double h = impl_->scan_ground ? impl_->scan_ground->height(north_m, east_m) : 0.0;
+    return std::isnan(h) ? 0.0 : h;
+}
+
+const std::vector<std::string> &World::tile_names() const { return impl_->tile_names; }
+
 size_t World::load_tiles(const std::filesystem::path &dir) {
     size_t loaded = 0;
     std::error_code ec;
@@ -347,6 +524,9 @@ size_t World::load_tiles(const std::filesystem::path &dir) {
             // as much "buildings" as streamed ones, and contact attribution must treat
             // them the same or a strike on a preloaded tile looks like a ground touch.
             impl_->tile_body_indices.insert(body.GetIndexAndSequenceNumber());
+            impl_->tile_names.push_back(entry.path().stem().string());
+            impl_->tile_of_body.emplace(body.GetIndexAndSequenceNumber(),
+                                        static_cast<uint32_t>(impl_->tile_names.size()));
             ++loaded;
         }
     }
@@ -400,6 +580,8 @@ std::vector<World::Triangle> World::collect_static_triangles() const {
 
     for (const JPH::BodyID &body : all) {
         const bool is_ground = body == impl_->ground_body;
+        const auto named = impl_->tile_of_body.find(body.GetIndexAndSequenceNumber());
+        const uint32_t tile = named != impl_->tile_of_body.end() ? named->second : 0;
         const JPH::TransformedShape shape = bodies.GetTransformedShape(body);
 
         // Jolt walks a shape's triangles in batches through this cursor; it is
@@ -418,7 +600,7 @@ std::vector<World::Triangle> World::collect_static_triangles() const {
                 const JPH::Float3 &b = verts[i * 3 + 1];
                 const JPH::Float3 &c = verts[i * 3 + 2];
                 out.push_back({from_jolt(JPH::Vec3(a.x, a.y, a.z)), from_jolt(JPH::Vec3(b.x, b.y, b.z)),
-                               from_jolt(JPH::Vec3(c.x, c.y, c.z)), is_ground});
+                               from_jolt(JPH::Vec3(c.x, c.y, c.z)), is_ground, tile});
             }
         }
     }
@@ -482,7 +664,8 @@ World::RayHit World::raycast_surface(const Vec3 &origin_ned, const Vec3 &dir_ned
     const JPH::Vec3 normal =
         impl_->bodies().GetTransformedShape(hit.mBodyID).GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
     out.normal_ned = from_jolt(normal);
-    out.is_ground = hit.mBodyID == impl_->ground_body;
+    out.is_ground = hit.mBodyID == impl_->ground_body ||
+                    impl_->scan_ground_bodies.count(hit.mBodyID.GetIndexAndSequenceNumber()) != 0;
     return out;
 }
 

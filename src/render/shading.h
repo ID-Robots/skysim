@@ -57,6 +57,15 @@ inline void sky_colour(const core::Vec3 &dir, double out[3]) {
     }
 }
 
+//: A solid thing with no look of its own: plain grey, sunlit by how squarely it faces the sun.
+inline void plain_grey(const core::Vec3 &normal, double out[3]) {
+    const core::Vec3 sun = sun_direction();
+    const double lambert = std::fabs(normal[0] * sun[0] + normal[1] * sun[1] + normal[2] * sun[2]);
+    for (int c = 0; c < 3; ++c) {
+        out[c] = 0.6 * (kSkyLight[c] + kSunLight[c] * lambert);
+    }
+}
+
 //: How much haze sits between the camera and something `distance_m` away, for a camera whose
 //: draw distance is `max_range_m` and whose haze starts `start` of the way out (0..1).
 //: Quadratic from the start to the full distance, capped at kMaxHaze.

@@ -366,8 +366,8 @@ def case_start_point() -> None:
         spawn_at(b'{"start_north_m":0,"start_east_m":30}', 0.0, 30.0, "start point on a later slot")
         spawn_at(b"{}", 0.0, 35.0, "line spawn whose slot is taken")
         # The far corner still has ground under it, and none to give past it.
-        corner = b'{"start_north_m":-1900,"start_east_m":1900}'
-        vehicle = spawn_at(corner, -1900.0, 1900.0, "corner of the range")
+        corner = b'{"start_north_m":-3900,"start_east_m":3900}'
+        vehicle = spawn_at(corner, -3900.0, 3900.0, "corner of the range")
         time.sleep(1)
         down = next(v["pos_ned"][2] for v in listed(port, count) if v["id"] == vehicle["id"])
         check(-0.1 < down < 0.0, f"corner of the range is on the ground ({down})")

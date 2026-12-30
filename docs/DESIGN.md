@@ -101,6 +101,28 @@ ground below 1 m, and drops every prism whose footprint lies wholly inside the s
 (occupied 2 m cells, shrunk 5 m). A scan triangle goes whole to the tile holding its centroid,
 like a building. The OBJ-per-tile contract with `tile_cooker` is unchanged.
 
+Textured scans (TASK-4134): one command turns a survey's textured model into a finished tiles
+directory, `python3 tools/cooker/scan_world.py model.glb build/scan_world --origin LAT,LON`, and
+`skysim --tiles build/scan_world` flies in it. The visual and the collision mesh part ways here: a
+camera needs every triangle and its photo, physics a few flat faces, and the ground must not be a
+building. So each tile the scan touches gets three files in one frame, about one ground height, all cut
+from the same cleaned mesh:
+
+- `scan_*.visual`, the visual mesh: the model's triangles as they are, its photos re-packed at
+  `--texel-cm` (default 5) with JPEG mip levels. Loaded they take 487 MB at 5 cm and 121 MB at 10 cm
+  for a made-up site of a full survey's size (17 ha of surface); the square of the texel size decides.
+- `scan_*.jshape`, the solid mesh: what stands 0.5 m or more above the ground, simplified by edge
+  collapse within 15 cm. A tile like any other, streamed and struck like one. Bare ground has none.
+- `scan_*.ground`, the ground grid: a height every 0.5 m without what stands on it. Physics makes it
+  bodies of its own, all resident from the start, and has no slab at z = 0 over them: a touch counts in
+  `static_contacts` alone. Spawn heights, docks, markers and the made-up colours of a scan without a
+  picture follow the same grid.
+
+`tests/scan_world_smoke.py` holds the three to each other: walls, roof, ground and a hole in it are
+as far away in the picture as in the solid, pixel by pixel. The format, its version and its limits
+(one scan per world; a wall no camera saw is missing; what is lower than half a metre is not solid)
+are in [SCAN_WORLD.md](SCAN_WORLD.md).
+
 Runtime: `tile_streamer` keeps tiles resident within radius R of any vehicle AABB, add/remove
 static bodies at tick boundaries. Rangefinders/lidar = raycasts against the same BVH.
 
@@ -201,6 +223,23 @@ the camera squarely that area is the same for every pixel, so two nadir photos o
 spot filter it identically and give it byte-identical colour (`tests/test_still.cpp`). Light
 is a sky term plus a sun term (sun to the south-west, 55° up) with cast shadows from the grid;
 haze starts at half the draw distance for stills, at the camera for the pilot view.
+
+**Survey scans** (TASK-4134). A `ScanLayer` is the tiles directory's `.visual` files, read once and
+shared like the scene: triangles in clusters of 128 with a bounding sphere, and their photo pages
+with mip levels. `ScanView` projects the clusters in shot over the pool, and each band fills them
+into the same depth buffer as the scene's triangles, so scan, map buildings, dock markers and the
+other vehicles hide each other as they should. A pixel it wins is the photo's colour, trilinear at
+the pixel's footprint, with haze and nothing else: the photo was taken in sunlight. The solid mesh
+of a photographed tile casts shadows on the made-up world but is not drawn, and the plane z = 0 is
+not there where the grid has a height. Where the photo has a hole the grid's own ground is drawn, in
+the colours of the photo round it, so the camera sees what a drone would land on. The other vehicles
+are plain grey boxes of their collision size (`VehicleBox`), from the poses the tick published with
+the camera's own; a parked camera's picture is drawn again when one in shot moves. They are drawn in
+a scan only: a world without one keeps its pictures, in which no other vehicle ever was. A scan
+costs less than the made-up ground it covers, whose colour is computed per pixel. At 1280x720 on 8
+cores the median of ten poses was 16 ms for a still and 13 ms for a pilot camera frame over the
+made-up site at 5 cm, against 36 and 17 ms over the demo city. Without a scan the code path and
+every byte of the picture are what they were.
 
 **Geotags.** Pose headers convert NED to lat/lon with ArduPilot's `Location::offset`
 (sphere of 6 378 100 m, longitude scaled at the mid latitude; `src/core/geo.h`), from

@@ -15,6 +15,13 @@
 // --light R,G,B scales every rendered pixel by those per-channel gains before the JPEG encode
 // (TASK-3153: dusk, overcast and low-sun looks for the Guardian bench). The sun's direction and
 // the cast shadows stay the renderer's own; without the flag the frame is untouched.
+//
+// Two questions about a world's solid geometry, the one a drone hits (TASK-4134). --distances N
+// writes NAME.distances.csv beside each frame: x,y,picture_m,solid_m for every N-th pixel each way
+// that shows a scan's photo, how far along the pixel's ray the photo's surface is and how far the
+// first solid thing (empty: none). --rays draws nothing: each line on stdin is a ray,
+// north_m,east_m,down_m,dir_north,dir_east,dir_down,max_m, and is answered by the metres to the
+// first solid thing on it, ground included, or an empty line.
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -25,6 +32,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -32,7 +41,9 @@
 
 #include "core/geo.h"
 #include "core/thread_pool.h"
+#include "core/world.h"
 #include "render/jpeg.h"
+#include "render/scan_raster.h"
 #include "render/scene.h"
 #include "render/still.h"
 
@@ -45,6 +56,8 @@ struct Options {
     int threads = 0; // 0 = hardware concurrency
     int repeat = 1;
     double light[3] = {1.0, 1.0, 1.0}; // per-channel gain after rendering; 1,1,1 = untouched
+    int distances = 0;                 // > 0: picture and solid distances at every so many pixels
+    bool rays = false;                 // answer rays instead of drawing frames
     skysim::render::StillRequest request;
     skysim::core::GeoOrigin home{42.1403890, 24.7645490, 0.0}; // skysim's default --spawn-home
 };
@@ -53,7 +66,8 @@ struct Options {
     std::fprintf(stderr, "survey_still: %s\n", why);
     std::fprintf(stderr, "usage: survey_still [--tiles DIR] --out DIR [--seed N] [--threads N] [--size WxH]\n"
                          "                    [--hfov DEG] [--range M] [--quality Q] [--home LAT,LON,ALT]\n"
-                         "                    [--repeat N] [--light R,G,B] < poses.csv\n");
+                         "                    [--repeat N] [--light R,G,B] [--distances N] < poses.csv\n"
+                         "       survey_still [--tiles DIR] --rays < rays.csv\n");
     std::exit(2);
 }
 
@@ -115,6 +129,10 @@ Options parse(int argc, char **argv) {
                 3) {
                 usage(a);
             }
+        } else if (std::strcmp(a, "--distances") == 0) {
+            o.distances = static_cast<int>(whole(a, value(a), 1, 4096));
+        } else if (std::strcmp(a, "--rays") == 0) {
+            o.rays = true;
         } else if (std::strcmp(a, "--light") == 0) {
             char extra = 0;
             double *g = o.light;
@@ -152,16 +170,117 @@ void apply_light(skysim::render::Image *image, const double (&gain)[3]) {
     }
 }
 
+// The next `count` comma-separated numbers of a line. The whole field is the number: "12junk" is
+// malformed, not 12.
+bool read_numbers(std::istream &fields, double *v, int count) {
+    for (int i = 0; i < count; ++i) {
+        std::string f;
+        if (!std::getline(fields, f, ',')) {
+            return false;
+        }
+        char *end = nullptr;
+        v[i] = std::strtod(f.c_str(), &end);
+        if (end == f.c_str() || !std::isfinite(v[i])) {
+            return false;
+        }
+        while (*end != '\0' && std::isspace(static_cast<unsigned char>(*end)) != 0) {
+            ++end;
+        }
+        if (*end != '\0') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// What is solid in the world of a tiles directory, as skysim's physics loads it.
+std::unique_ptr<skysim::core::World> solid_world(const std::string &tiles) {
+    auto world = std::make_unique<skysim::core::World>(skysim::core::WorldConfig{});
+    world->add_ground_plane();
+    if (!tiles.empty()) {
+        world->load_ground(tiles);
+        world->load_tiles(tiles);
+    }
+    return world;
+}
+
+int answer_rays(const std::string &tiles) {
+    const auto world = solid_world(tiles);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::stringstream fields(line);
+        double v[7];
+        const bool ok = read_numbers(fields, v, 7);
+        const double length = ok ? std::hypot(v[3], v[4], v[5]) : 0.0;
+        if (!(length > 0.0) || !(v[6] > 0.0)) {
+            std::fprintf(stderr, "survey_still: bad ray line: %s\n", line.c_str());
+            return 2;
+        }
+        const double hit =
+            world->raycast({v[0], v[1], v[2]}, {v[3] / length, v[4] / length, v[5] / length}, v[6]);
+        if (hit >= 0.0) {
+            std::printf("%.3f", hit);
+        }
+        std::printf("\n");
+    }
+    return 0;
+}
+
+// --distances: the depths are the renderer's own, of the scan as it was drawn into this frame, and
+// only where the frame shows its photo (`surface`), not something in front of it.
+bool write_distances(const std::string &path, const Options &o, const skysim::render::ScanLayer &scan,
+                     const skysim::core::World &world, const skysim::render::Camera &camera,
+                     const std::vector<int32_t> &surface) {
+    const std::vector<skysim::core::ClearSquare> no_docks;
+    skysim::render::ScanView view(scan, camera, no_docks, 0, 1);
+    view.project(nullptr, true);
+    std::vector<float> depth(surface.size(), std::numeric_limits<float>::infinity());
+    std::vector<int32_t> ids(surface.size(), skysim::render::kSurfaceSky);
+    view.fill(0, 0, o.request.height, depth, ids);
+    std::ofstream f(path);
+    f << "x,y,picture_m,solid_m\n";
+    for (int y = o.distances / 2; y < o.request.height; y += o.distances) {
+        for (int x = o.distances / 2; x < o.request.width; x += o.distances) {
+            const size_t i = static_cast<size_t>(y) * o.request.width + static_cast<size_t>(x);
+            if (surface[i] != skysim::render::kSurfaceScan) {
+                continue;
+            }
+            const skysim::core::Vec3 ray = camera.ray(x, y);
+            const auto &fwd = camera.forward();
+            const double picture = depth[i] / (ray[0] * fwd[0] + ray[1] * fwd[1] + ray[2] * fwd[2]);
+            const double solid = world.raycast(camera.position(), ray, o.request.range_m);
+            char row[96];
+            std::snprintf(row, sizeof(row), solid >= 0.0 ? "%d,%d,%.3f,%.3f\n" : "%d,%d,%.3f,\n", x, y,
+                          picture, solid);
+            f << row;
+        }
+    }
+    f.close();
+    return static_cast<bool>(f);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     const Options o = parse(argc, argv);
+    if (o.rays) {
+        return answer_rays(o.tiles);
+    }
     std::filesystem::create_directories(o.out);
 
     size_t tiles = 0;
     const auto scene = skysim::render::load_scene(o.tiles, o.seed, &tiles);
     std::fprintf(stderr, "survey_still: %zu tile(s), %zu triangle(s), %zu building(s), seed %u\n", tiles,
                  scene->triangle_count(), scene->building_count(), o.seed);
+
+    std::unique_ptr<skysim::core::World> solid;
+    if (o.distances > 0) {
+        if (scene->scan() == nullptr) {
+            std::fprintf(stderr, "survey_still: --distances: no survey scan in %s\n", o.tiles.c_str());
+            return 2;
+        }
+        solid = solid_world(o.tiles);
+    }
 
     const int threads =
         o.threads > 0 ? o.threads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
@@ -180,20 +299,7 @@ int main(int argc, char **argv) {
         std::string name;
         std::getline(fields, name, ',');
         double v[6];
-        bool ok = !name.empty() && name.find('/') == std::string::npos;
-        for (double &x : v) {
-            std::string f;
-            ok = ok && static_cast<bool>(std::getline(fields, f, ','));
-            char *end = nullptr;
-            x = ok ? std::strtod(f.c_str(), &end) : 0.0;
-            ok = ok && end != f.c_str() && std::isfinite(x);
-            // The whole field is the number: "12junk" is a malformed pose, not north 12.
-            while (ok && *end != '\0' && std::isspace(static_cast<unsigned char>(*end)) != 0) {
-                ++end;
-            }
-            ok = ok && *end == '\0';
-        }
-        if (!ok) {
+        if (name.empty() || name.find('/') != std::string::npos || !read_numbers(fields, v, 6)) {
             std::fprintf(stderr, "survey_still: bad pose line: %s\n", line.c_str());
             return 2;
         }
@@ -203,9 +309,11 @@ int main(int argc, char **argv) {
         const skysim::render::CameraAngles angles = skysim::render::angles_from_camera_quat(camera);
 
         skysim::render::Image image;
+        std::vector<int32_t> surface;
         const auto t0 = std::chrono::steady_clock::now();
         for (int r = 0; r < o.repeat; ++r) {
-            image = skysim::render::render_still(*scene, position, camera, o.request, workers);
+            image = skysim::render::render_still(*scene, position, camera, o.request, workers, true,
+                                                 solid ? &surface : nullptr);
         }
         const auto t1 = std::chrono::steady_clock::now();
         apply_light(&image, o.light);
@@ -219,6 +327,16 @@ int main(int argc, char **argv) {
         if (jpeg.empty() || !f) {
             std::fprintf(stderr, "survey_still: failed writing %s\n", path.c_str());
             return 1;
+        }
+        if (solid) {
+            const auto lens = skysim::render::Camera::with_attitude(
+                skysim::render::still_camera_config(o.request), position, camera);
+            const std::string beside =
+                std::filesystem::path(path).replace_extension(".distances.csv").string();
+            if (!write_distances(beside, o, *scene->scan(), *solid, lens, surface)) {
+                std::fprintf(stderr, "survey_still: failed writing %s\n", beside.c_str());
+                return 1;
+            }
         }
 
         const skysim::core::GeoPoint geo = skysim::core::geo_from_ned(o.home, v[0], v[1], v[2]);

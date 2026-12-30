@@ -24,6 +24,13 @@ struct ScreenTriangle {
     int max_y;
 };
 
+// Another vehicle: the box that is solid of it (core::VehicleBodyParams).
+struct VehicleBox {
+    core::Vec3 position_ned{}; // its middle
+    core::Quat quat_ned_frd{1.0, 0.0, 0.0, 0.0};
+    core::Vec3 half_extents_frd{};
+};
+
 // Draws the world by filling triangles instead of chasing a ray per pixel.
 //
 // Two passes per horizontal band of the screen. The first fills triangles into a depth and
@@ -51,10 +58,13 @@ class Rasterizer {
     // pixel (render/ground_cache.h; the pilot camera's, TASK-2661): it must be built on `scene`.
     // `clear_around`, when given, are the docks no building stands on (dock_clearing, TASK-3069):
     // every dock in the world, drawn or not — what of the scene lies over one is not drawn.
+    // `vehicles`, when given, are drawn as plain grey boxes, kSurfaceUnknown in `surface`: in a scene
+    // with a survey scan only (TASK-4134). Any other shows none, as it always has.
     Image render(const RasterScene &scene, const Camera &camera, core::ThreadPool *pool,
                  std::vector<int32_t> *surface = nullptr, bool caller_runs = true,
                  const GroundMarkers *markers = nullptr, GroundCache *ground = nullptr,
-                 const GroundMarkers *clear_around = nullptr) const;
+                 const GroundMarkers *clear_around = nullptr,
+                 const std::vector<VehicleBox> *vehicles = nullptr) const;
 
   private:
     // Project, clip against the near plane and cull, producing screen triangles; a triangle

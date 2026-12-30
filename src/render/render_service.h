@@ -41,8 +41,10 @@ namespace skysim::render {
 // and it can be read freely while the real world steps, with no lock between them and no
 // way for a slow frame to slow a vehicle.
 //
-// The cost is that other vehicles do not appear in the picture. That is the whole
-// trade: ground, sky and buildings, drawn without ever touching the simulation.
+// Other vehicles are the one thing here that moves. In a scene with a survey scan (TASK-4134) they are
+// in the picture, as plain grey boxes of their collision size where the same tick published them
+// (Pose), hiding and hidden by the rest as they stand. In any other scene they do not appear: its
+// pictures are what they were before there were scans, byte for byte.
 //
 // Frames are drawn on demand. A vehicle is drawn, at the camera rate, only while somebody is
 // asking for its picture — an open MJPEG stream asks continuously, a camera.jpg request once —
@@ -83,7 +85,7 @@ class RenderService {
         int draw_width{0};
         int draw_height{0};
         // A vehicle at rest on the ground (settle_s, below) is drawn at this rate instead of its
-        // mode's (0: no rest rate). Its picture does not change, so this only saves re-sending —
+        // mode's (0: no rest rate). Its picture hardly changes, so this only saves re-sending —
         // and re-encoding — the same picture: a parked vehicle somebody reads at 30 fps costs a
         // full-size H.264 encode 30 times a second for nothing. Its stream keeps its frame rate.
         double rest_fps{0.0};
@@ -151,6 +153,8 @@ class RenderService {
         // there is no DockBoard (TASK-2661).
         double home_north_m{0.0};
         double home_east_m{0.0};
+        // The vehicle's collision box: what the others' cameras show of it in a scan (TASK-4134).
+        core::Vec3 half_extents_frd{core::VehicleBodyParams{}.half_extents_frd};
     };
 
     // What the camera is achieving, over the last completed stats window (about two seconds).
