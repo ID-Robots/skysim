@@ -26,6 +26,7 @@
 #include "core/clock.h"
 #include "core/cpus.h"
 #include "core/metrics.h"
+#include "core/scan_files.h"
 #include "core/thread_pool.h"
 #include "core/world.h"
 #include "protocol/packets.h"
@@ -570,6 +571,15 @@ void set_frame(VehicleSlot &v, const std::string &frame, double ground_amsl_m) {
     }
 }
 
+// The collision box of a slot's airframe, half sizes.
+skysim::core::Vec3 half_extents(const VehicleSlot &v) {
+    if (v.quadplane) {
+        const auto &half = v.quadplane->params.half_extents;
+        return {half[0], half[1], half[2]};
+    }
+    return skysim::core::VehicleBodyParams{}.half_extents_frd;
+}
+
 // The rigid body of a slot's airframe, resting just above the ground plane `east_m` from the origin.
 skysim::core::VehicleBodyParams body_params(const VehicleSlot &v, double east_m) {
     skysim::core::VehicleBodyParams bp;
@@ -579,8 +589,8 @@ skysim::core::VehicleBodyParams body_params(const VehicleSlot &v, double east_m)
         const auto &p = v.quadplane->params;
         bp.mass_kg = p.mass_kg;
         bp.inertia_diag_frd = {p.inertia_diag[0], p.inertia_diag[1], p.inertia_diag[2]};
-        bp.half_extents_frd = {p.half_extents[0], p.half_extents[1], p.half_extents[2]};
     }
+    bp.half_extents_frd = half_extents(v);
     bp.start_pos_ned = {0.0, east_m, -(bp.half_extents_frd[2] + 0.005)};
     return bp;
 }
@@ -589,6 +599,21 @@ skysim::core::VehicleBodyParams body_params(const VehicleSlot &v, double east_m)
 skysim::core::Vec3 air_velocity_frd(const skysim::core::BodyState &s, const skysim::core::Vec3 &wind) {
     return skysim::core::quat_rotate_inverse(
         s.quat_ned_frd, {s.vel_ned[0] - wind[0], s.vel_ned[1] - wind[1], s.vel_ned[2] - wind[2]});
+}
+
+// Stands a body on the ground where it is to start: the scanned ground (TASK-4134) under its middle and
+// its corners, at the highest of them; the plane z = 0, as body_params has it, everywhere else.
+void stand_on_ground(const skysim::core::World &world, skysim::core::VehicleBodyParams &bp) {
+    if (!world.ground()) {
+        return;
+    }
+    const auto &half = bp.half_extents_frd;
+    double top = -1e9;
+    for (int k = 0; k < 9; ++k) {
+        top = std::max(top, world.ground_height(bp.start_pos_ned[0] + (k / 3 - 1) * half[0],
+                                                bp.start_pos_ned[1] + (k % 3 - 1) * half[1]));
+    }
+    bp.start_pos_ned[2] = -(top + half[2] + 0.005);
 }
 
 double air_density_at(const VehicleSlot &v) {
@@ -1024,6 +1049,7 @@ struct App {
             }
             bp.start_pos_ned[0] = start.north_m;
             bp.start_pos_ned[1] = east;
+            stand_on_ground(*world, bp);
             if (std::none_of(fleet.begin(), fleet.end(), [&](const auto &v) {
                     const auto &at = v->state.pos_ned;
                     const auto &here = bp.start_pos_ned;
@@ -1052,6 +1078,7 @@ struct App {
                    std::fabs(line_east) <= skysim::vehicle::SpawnRequest::kMaxStartOffsetM) {
             place_at(bp, {0.0, line_east});
         }
+        stand_on_ground(*world, bp);
         slot->body_id = world->add_vehicle(bp);
         slot->home_ned = bp.start_pos_ned;
         slot->state = world->get_state(slot->body_id);
@@ -1180,7 +1207,13 @@ struct App {
                         interest.push_back(v->state.pos_ned);
                     }
                     apply_tile_plan(streamer->update(interest));
-                    result.geometry_available = streamer->resident_count() > 0;
+                    // Scanned ground is geometry too, and always loaded: a scan of bare ground has no
+                    // tile at all (TASK-4134).
+                    const auto &ground = world->ground();
+                    result.geometry_available =
+                        streamer->resident_count() > 0 ||
+                        (ground && std::any_of(path->waypoints_ned.begin(), path->waypoints_ned.end(),
+                                               [&](const auto &p) { return ground->covers(p[0], p[1]); }));
                 }
 
                 if (world) {
@@ -1215,6 +1248,7 @@ struct App {
             pose.gimbal_yaw_rad = g.yaw_rad;
             pose.home_north_m = v->home_ned[0];
             pose.home_east_m = v->home_ned[1];
+            pose.half_extents_frd = half_extents(*v);
             poses.push_back(pose);
         }
         render_service->publish_poses(std::move(poses));
@@ -1262,6 +1296,7 @@ struct App {
             info.gimbal_pitch_rad = g.pitch_rad;
             info.gimbal_yaw_rad = g.yaw_rad;
             info.sim_speedup = v->sim_speedup;
+            info.half_extents_frd = half_extents(*v);
             info.frame = v->quadplane ? skysim::vehicle::kFrameQuadPlane : skysim::vehicle::kFrameQuadX;
             infos.push_back(info);
         }
@@ -1587,11 +1622,17 @@ int main(int argc, char **argv) {
     if (!opt.canned) {
         app.world = std::make_unique<skysim::core::World>(wcfg);
         app.world->add_ground_plane();
+        if (!opt.tiles.empty()) {
+            // All of it, whatever is streamed: a vehicle stands on it from the moment it spawns.
+            if (const size_t n = app.world->load_ground(opt.tiles); n > 0) {
+                std::printf("skysim: scanned ground: %zu tile(s) from %s\n", n, opt.tiles.c_str());
+            }
+        }
         if (!opt.tiles.empty() && replaying) {
             // Replay: all tiles resident up front (streaming decisions are not on the tape).
             const size_t n = app.world->load_tiles(opt.tiles);
             std::printf("skysim: loaded %zu tile(s) from %s\n", n, opt.tiles.c_str());
-            if (n == 0) {
+            if (n == 0 && !app.world->ground()) {
                 std::fprintf(stderr, "skysim: --tiles %s yielded no tiles\n", opt.tiles.c_str());
                 return 1;
             }
@@ -1629,7 +1670,8 @@ int main(int argc, char **argv) {
     std::shared_ptr<const skysim::render::RasterScene> render_scene;
     size_t render_tiles = 0;
     if (opt.camera_fps > 0.0 || stills_on) {
-        render_scene = skysim::render::load_scene(opt.tiles, opt.texture_seed, &render_tiles);
+        render_scene = skysim::render::load_scene(opt.tiles, opt.texture_seed, &render_tiles,
+                                                  app.world ? app.world->ground() : nullptr);
         std::printf(
             "skysim: render scene has %zu tile(s), %zu triangle(s), %zu building(s), texture seed %u\n",
             render_tiles, render_scene->triangle_count(), render_scene->building_count(), opt.texture_seed);
@@ -1812,7 +1854,9 @@ int main(int argc, char **argv) {
             slot->vehicle_id = app.next_vehicle_id++;
             slot->instance = instance;
             set_frame(*slot, opt.frame, app.ground_amsl_m);
-            slot->body_id = app.world->add_vehicle(body_params(*slot, opt.spacing_m * i));
+            auto bp = body_params(*slot, opt.spacing_m * i);
+            stand_on_ground(*app.world, bp);
+            slot->body_id = app.world->add_vehicle(bp);
             slot->state = app.world->get_state(slot->body_id);
             app.fleet.push_back(std::move(slot));
         } else {
@@ -1939,7 +1983,21 @@ int main(int argc, char **argv) {
                 // all (TASK-2609), exactly as its pilot camera draws them.
                 const auto markers = app.docks ? app.docks->seen_by(v.id) : nullptr;
                 const auto docks = app.docks ? app.docks->markers() : nullptr; // none built over (TASK-3069)
-                return app.still_service->render(pose, r, markers.get(), docks.get());
+                // The other vehicles, which a scan's picture shows (TASK-4134), as the latest tick has
+                // them: the route's own snapshot holds this vehicle alone.
+                std::vector<skysim::render::VehicleBox> others;
+                {
+                    std::lock_guard<std::mutex> lock(app.snapshot_mutex);
+                    for (const auto &o : app.vehicle_snapshot) {
+                        if (o.id != v.id) {
+                            others.push_back(
+                                {{o.pos_ned[0], o.pos_ned[1], o.pos_ned[2]},
+                                 {o.quat_ned_frd[0], o.quat_ned_frd[1], o.quat_ned_frd[2], o.quat_ned_frd[3]},
+                                 o.half_extents_frd});
+                        }
+                    }
+                }
+                return app.still_service->render(pose, r, markers.get(), docks.get(), &others);
             };
         }
         if (app.render_service) {
@@ -1972,8 +2030,9 @@ int main(int argc, char **argv) {
         if (app.docks) {
             // Ground truth for the dock routes. The layout comes off the marker's texture, which
             // the first such request builds if no camera has drawn a marker yet.
-            snaps.dock = [&app](const skysim::api::VehicleInfo &v, const skysim::render::DockPatch *patch,
-                                bool reset) -> std::optional<skysim::api::DockState> {
+            snaps.dock = [&app, render_scene](const skysim::api::VehicleInfo &v,
+                                              const skysim::render::DockPatch *patch,
+                                              bool reset) -> std::optional<skysim::api::DockState> {
                 const auto tex = skysim::render::dock_marker_texture(app.docks->spec());
                 if (!tex) {
                     return std::nullopt;
@@ -1988,6 +2047,7 @@ int main(int argc, char **argv) {
                 out.pose = entry->pose;
                 out.home = entry->home;
                 out.at_home = entry->at_home;
+                out.height_m = render_scene->ground_height(entry->pose.north_m, entry->pose.east_m);
                 out.layout = tex->layout();
                 return out;
             };

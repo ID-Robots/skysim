@@ -57,6 +57,35 @@ int main() {
         CHECK(threw);
     }
 
+    // --- An index that lists no tile is an empty world, unless a survey scan's files are beside it
+    // (TASK-4134): a scan of bare ground has nothing solid that stands on it. ---
+    {
+        const auto bare = dir / "bare";
+        std::filesystem::remove_all(bare);
+        std::filesystem::create_directories(bare);
+        std::ofstream(bare / "index.json") << "{\n  \"frame\": \"NED\",\n  \"tiles\": [\n\n  ]\n}\n";
+        bool threw = false;
+        try {
+            TileStreamer s({bare, 100.0, 4});
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        CHECK(threw);
+        for (const char *layer : {"scan_yard_0_0.ground", "scan_yard_0_0.visual"}) {
+            std::ofstream(bare / layer) << "one of the two";
+            try {
+                TileStreamer s({bare, 100.0, 4});
+                CHECK(s.tiles().empty());
+                const auto plan = s.update({{0.0, 0.0, -10.0}});
+                CHECK(plan.add.empty() && plan.remove.empty() && s.resident_count() == 0);
+            } catch (const std::exception &e) {
+                std::printf("a scan's %s alone: %s\n", layer, e.what());
+                CHECK(false);
+            }
+            std::filesystem::remove(bare / layer);
+        }
+    }
+
     // --- Proximity: only tiles within the radius become resident. ---
     {
         TileStreamer s({dir, 120.0, 64});

@@ -33,6 +33,10 @@ namespace skysim::render {
 // lit and textured by exactly the code the rasteriser uses, so the two pictures differ only
 // where their geometry does. Without a scene the ground is still textured and lit (an empty
 // scene's), and buildings are a flat grey.
+//
+// A survey scan (TASK-4134) is drawn here as what is solid of it, not as its photo: its ground at its
+// true height in the made-up ground's colours, what stands on it as made-up buildings. The photo's mesh
+// is not in the physics for a ray to hit.
 class Renderer {
   public:
     explicit Renderer(const CameraConfig &cfg, const RasterScene *appearance = nullptr)

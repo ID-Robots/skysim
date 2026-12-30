@@ -1,5 +1,7 @@
 #include "render/dock_marker.h"
 
+#include "render/scan_layer.h"
+
 // The marker image is a PNG committed with the source and compiled in (CMakeLists.txt), so it is
 // decoded from memory: PNG only, no stdio. Static, so a test that brings its own stb_image (a JPEG
 // decoder, tests/test_still.cpp) links against this library without two of every symbol.
@@ -328,22 +330,26 @@ std::shared_ptr<const MarkerTexture> dock_marker_texture(const DockMarkerSpec &s
     return tex;
 }
 
-MarkerView::MarkerView(const GroundMarkers *markers, const Camera &camera) {
+MarkerView::MarkerView(const GroundMarkers *markers, const Camera &camera, const ScanLayer *scan) {
     if (markers == nullptr || markers->empty()) {
         return;
     }
     const Vec3 &eye = camera.position();
-    if (!(eye[2] < 0.0)) {
-        return; // at or below the ground plane: no ground in shot
-    }
     const CameraConfig &cfg = camera.config();
     for (const GroundMarker &m : *markers) {
         // Out of draw range before any texture is touched: a marker a kilometre away is a fraction
         // of a pixel, and a frame that sees none must not build the texture.
+        const double down = scan != nullptr && scan->covers(m.pose.north_m, m.pose.east_m)
+                                ? -scan->ground()->height(m.pose.north_m, m.pose.east_m)
+                                : 0.0;
+        const double above = down - eye[2];
+        if (!(above > 0.0)) {
+            continue; // at or below the ground it lies on: seen from above only
+        }
         const double dn = m.pose.north_m - eye[0];
         const double de = m.pose.east_m - eye[1];
         const double reach = cfg.max_range_m + m.spec.outer_size_m * 2.0;
-        if (dn * dn + de * de + eye[2] * eye[2] > reach * reach) {
+        if (dn * dn + de * de + above * above > reach * reach) {
             continue;
         }
         std::shared_ptr<const MarkerTexture> tex = m.texture ? m.texture : dock_marker_texture(m.spec);
@@ -362,7 +368,7 @@ MarkerView::MarkerView(const GroundMarkers *markers, const Camera &camera) {
             const auto ne = dock_to_ned(m.pose, us[k], vs[k]);
             double px = 0.0;
             double py = 0.0;
-            if (camera.project({ne[0], ne[1], 0.0}, px, py)) {
+            if (camera.project({ne[0], ne[1], down}, px, py)) {
                 ++in_front;
                 min_x = std::min(min_x, px);
                 max_x = std::max(max_x, px);
@@ -373,7 +379,7 @@ MarkerView::MarkerView(const GroundMarkers *markers, const Camera &camera) {
         if (in_front == 0) {
             continue; // all of it behind the camera
         }
-        Visible v{tex.get(), m.pose, 0, cfg.width - 1, 0, cfg.height - 1};
+        Visible v{tex.get(), m.pose, 0, cfg.width - 1, 0, cfg.height - 1, down};
         if (in_front == 4) {
             // The plate's corners all in front: its picture lies inside their box (perspective
             // keeps a flat quad convex). Two pixels of slack for the anti-aliased edge.
@@ -396,25 +402,32 @@ MarkerView::MarkerView(const GroundMarkers *markers, const Camera &camera) {
 
 double MarkerView::albedo(int x, int y, double north_m, double east_m, double footprint_m,
                           double &albedo) const {
-    const double fp = footprint_m > 1e-6 ? footprint_m : 1e-6;
     for (const Visible &v : visible_) {
         if (x < v.x0 || x > v.x1 || y < v.y0 || y > v.y1) {
             continue;
         }
-        const auto uv = ned_to_dock(v.pose, north_m, east_m);
-        const DockLayout &l = v.texture->layout();
-        const double cu = coverage(uv[0], l.plate_u_min, l.plate_u_max, fp);
-        if (cu <= 0.0) {
-            continue;
+        const double covered = v.plate(north_m, east_m, footprint_m, albedo);
+        if (covered > 0.0) {
+            return covered;
         }
-        const double cv = coverage(uv[1], l.plate_v_min, l.plate_v_max, fp);
-        if (cv <= 0.0) {
-            continue;
-        }
-        albedo = kMarkerBlack + (kMarkerWhite - kMarkerBlack) * v.texture->sample(uv[0], uv[1], fp);
-        return cu * cv;
     }
     return 0.0;
+}
+
+double MarkerView::Visible::plate(double north_m, double east_m, double footprint_m, double &albedo) const {
+    const double fp = footprint_m > 1e-6 ? footprint_m : 1e-6;
+    const auto uv = ned_to_dock(pose, north_m, east_m);
+    const DockLayout &l = texture->layout();
+    const double cu = coverage(uv[0], l.plate_u_min, l.plate_u_max, fp);
+    if (cu <= 0.0) {
+        return 0.0;
+    }
+    const double cv = coverage(uv[1], l.plate_v_min, l.plate_v_max, fp);
+    if (cv <= 0.0) {
+        return 0.0;
+    }
+    albedo = kMarkerBlack + (kMarkerWhite - kMarkerBlack) * texture->sample(uv[0], uv[1], fp);
+    return cu * cv;
 }
 
 void DockBoard::add(uint32_t vehicle_id, double home_north_m, double home_east_m) {

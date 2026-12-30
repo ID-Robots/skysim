@@ -1,5 +1,6 @@
 #include "render/raster.h"
 
+#include "render/scan_raster.h"
 #include "render/shading.h"
 
 #include <algorithm>
@@ -141,11 +142,20 @@ void fill(const std::vector<ScreenTriangle> &tris, int width, Band &band) {
 
 Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::ThreadPool *pool,
                          std::vector<int32_t> *surface, bool caller_runs, const GroundMarkers *markers,
-                         GroundCache *ground_cache, const GroundMarkers *clear_around) const {
+                         GroundCache *ground_cache, const GroundMarkers *clear_around,
+                         const std::vector<VehicleBox> *vehicles) const {
     Image image;
     std::vector<ScreenTriangle> tris;
     MarkerView marker_view;
     RasterScene::Clearings clear; // the docks no building stands on (TASK-3069)
+    // Eight rows a band, at most 256 bands: enough to balance a small pilot frame across the
+    // workers, few enough that each band's scan of the screen-triangle list stays cheap.
+    const int bands = pool != nullptr ? std::clamp(cfg_.height / 8, 1, 256) : 1;
+    // A survey scan in the scene (TASK-4134), and the markers, which then lie on its ground and are
+    // laid over the finished picture (lay_plates) instead of being part of the plane z = 0.
+    const ScanLayer *scan = scene.scan();
+    std::optional<ScanView> scan_view;
+    MarkerView plates;
     // Setup: the frame buffers and the pass over the whole world that picks what is in shot.
     // With caller_runs = false it runs on a pool worker like the rest, so the caller's thread
     // (an HTTP worker at normal priority) does none of the work.
@@ -160,7 +170,13 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
         transform(scene, camera, clear, tris);
         // The dock markers in shot, once a frame (a marker's texture is built here the first
         // time one is, so on a worker too).
-        marker_view = MarkerView(markers, camera);
+        if (scan != nullptr) {
+            plates = MarkerView(markers, camera, scan);
+            scan_view.emplace(*scan, camera, clear, static_cast<int32_t>(scene.triangle_count()), bands,
+                              vehicles);
+        } else {
+            marker_view = MarkerView(markers, camera);
+        }
         if (ground_cache != nullptr) {
             ground_cache->set_clearings(clear);
             ground_cache->begin_frame();
@@ -170,6 +186,9 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
         pool->parallel_for(1, [&](size_t, size_t) { setup(); }, false);
     } else {
         setup();
+    }
+    if (scan_view) {
+        scan_view->project(pool, caller_runs);
     }
 
     const Vec3 eye = camera.position();
@@ -211,13 +230,122 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
     const double tan_x = camera.tan_half_x();
     const double step_x = 2.0 / cfg_.width * tan_x;
 
+    // The pixel's ray, un-normalised as above: its forward component is 1, so a depth is how far along it.
+    const auto ray_of = [&](double cx, double cy) -> Vec3 {
+        return {fwd[0] + right[0] * cx + down[0] * cy, fwd[1] + right[1] * cx + down[1] * cy,
+                fwd[2] + right[2] * cx + down[2] * cy};
+    };
+    // Whether the plane z = 0, met `t` along ray r, is the ground there: not where the scan has its own.
+    const auto plane_there = [&](const Vec3 &r, double t) {
+        return scan == nullptr || !scan->covers(eye[0] + r[0] * t, eye[1] + r[1] * t);
+    };
+    // Scanned ground in the made-up ground's colours, `z` deep: where it is, and a pixel's width on it.
+    const auto made_up_at = [&](double cx, double cy, double z, double &footprint) -> Vec3 {
+        const Vec3 r = ray_of(cx, cy);
+        footprint = z / camera.focal_px() / std::sqrt(std::max(std::fabs(r[2]), 0.25));
+        return {eye[0] + r[0] * z, eye[1] + r[1] * z, eye[2] + r[2] * z};
+    };
+    const auto shade_scan = [&](int x, int y, int32_t id, double z, ScanView::Shader &shader,
+                                GroundCache::Sampler *sampler) {
+        const double cx = (x + 0.5) * step_x - tan_x;
+        const double cy = ((y + 0.5) / cfg_.height * 2.0 - 1.0) * camera.tan_half_y();
+        double colour[3];
+        if (scan_view->photo(id)) {
+            shader.colour(id, cx, cy, colour); // sunlit already: the air between is all that is added
+        } else if (scan_view->vehicle(id)) {
+            scan_view->vehicle_colour(id, colour);
+        } else {
+            double footprint = 0.0;
+            const Vec3 p = made_up_at(cx, cy, z, footprint);
+            if (sampler != nullptr) {
+                sampler->lit(p[0], p[1], footprint, colour);
+            } else {
+                scene.lit_colour(kSurfaceGround, p, footprint, colour, clear.empty() ? nullptr : &clear);
+            }
+        }
+        const double haze =
+            haze_at(z * std::sqrt(1.0 + cx * cx + cy * cy), cfg_.max_range_m, cfg_.haze_start);
+        const size_t i = static_cast<size_t>(y) * cfg_.width + static_cast<size_t>(x);
+        for (int c = 0; c < 3; ++c) {
+            image.rgb[i * 3 + static_cast<size_t>(c)] = to_byte(mix(colour[c], kSkyHorizon[c], haze));
+        }
+        if (surface != nullptr) {
+            (*surface)[i] = scan_view->photo(id)     ? kSurfaceScan
+                            : scan_view->vehicle(id) ? kSurfaceUnknown
+                                                     : kSurfaceGround;
+        }
+    };
+    // The dock markers of a world with a scan, over the band's finished pixels. A plate lies flat at
+    // the ground's height at its centre. Ground that stands a little proud of it does not hide it;
+    // whatever else is in front of it does, a vehicle that stands on it too.
+    const auto lay_plates = [&](const Band &band) {
+        for (const MarkerView::Visible &v : plates.visible()) {
+            const double above = v.down_m - eye[2];
+            for (int y = std::max(v.y0, band.y0); y <= std::min(v.y1, band.y1 - 1); ++y) {
+                const double cy = ((y + 0.5) / cfg_.height * 2.0 - 1.0) * camera.tan_half_y();
+                for (int x = v.x0; x <= v.x1; ++x) {
+                    const double cx = (x + 0.5) * step_x - tan_x;
+                    const Vec3 r = ray_of(cx, cy);
+                    if (!(r[2] > 1e-9)) {
+                        continue;
+                    }
+                    const double z = above / r[2];
+                    const Vec3 p{eye[0] + r[0] * z, eye[1] + r[1] * z, v.down_m};
+                    const double footprint =
+                        std::min(above / camera.focal_px() / (r[2] * std::sqrt(r[2])), 1e3);
+                    double marker = 0.0;
+                    const double covered = v.plate(p[0], p[1], footprint, marker);
+                    if (!(covered > 0.0)) {
+                        continue;
+                    }
+                    const size_t bi = static_cast<size_t>(y - band.y0) * cfg_.width + static_cast<size_t>(x);
+                    const auto front = static_cast<double>(band.depth[bi]);
+                    if (band.ids[bi] == kSurfaceGround) {
+                        const double plane = -eye[2] / r[2];
+                        if (plane > 0.0 && plane < z * (1.0 - 1e-6) && plane_there(r, plane)) {
+                            continue;
+                        }
+                    } else if (front < z) {
+                        const Vec3 q{eye[0] + r[0] * front, eye[1] + r[1] * front, eye[2] + r[2] * front};
+                        constexpr double kBesideM = 2.0;
+                        if (scan_view->vehicle(band.ids[bi]) ||
+                            std::hypot(q[0] - p[0], q[1] - p[1]) > kBesideM ||
+                            -q[2] - scene.ground_height(q[0], q[1]) > ScanLayer::kGroundToleranceM) {
+                            continue;
+                        }
+                    }
+                    double colour[3] = {marker, marker, marker};
+                    scene.light(kSurfaceGround, p, colour, clear.empty() ? nullptr : &clear);
+                    const double haze =
+                        haze_at(z * std::sqrt(1.0 + cx * cx + cy * cy), cfg_.max_range_m, cfg_.haze_start);
+                    const size_t i = static_cast<size_t>(y) * cfg_.width + static_cast<size_t>(x);
+                    for (int c = 0; c < 3; ++c) {
+                        uint8_t &out = image.rgb[i * 3 + static_cast<size_t>(c)];
+                        out = to_byte(mix(out / 255.0, mix(colour[c], kSkyHorizon[c], haze), covered));
+                    }
+                    if (surface != nullptr) {
+                        (*surface)[i] = kSurfaceGround;
+                    }
+                }
+            }
+        }
+    };
+
     const auto shade_band = [&](Band &band, GroundCache::Sampler *sampler) {
         Plane plane = ground_plane;
+        std::optional<ScanView::Shader> shader;
+        if (scan_view) {
+            shader.emplace(*scan_view);
+        }
         for (int y = band.y0; y < band.y1; ++y) {
             const double cy = ((y + 0.5) / cfg_.height * 2.0 - 1.0) * camera.tan_half_y();
             const double row[3] = {fwd[0] + down[0] * cy, fwd[1] + down[1] * cy, fwd[2] + down[2] * cy};
             for (int x = 0; x < cfg_.width; ++x) {
                 const size_t bi = static_cast<size_t>(y - band.y0) * cfg_.width + static_cast<size_t>(x);
+                if (scan_view && scan_view->shows(band.ids[bi])) {
+                    shade_scan(x, y, band.ids[bi], static_cast<double>(band.depth[bi]), *shader, sampler);
+                    continue;
+                }
                 if (band.ids[bi] != plane.id) {
                     plane = plane_of(band.ids[bi]);
                 }
@@ -276,7 +404,7 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                     if (!(t > 0.0)) { // grazing: fall back to the filled depth
                         t = static_cast<double>(band.depth[bi]) / std::max(dot(dir, camera.forward()), 1e-9);
                     }
-                    if (ground_t > 0.0 && ground_t < t * (1.0 - 1e-9)) {
+                    if (ground_t > 0.0 && ground_t < t * (1.0 - 1e-9) && plane_there(dir, ground_t)) {
                         id = kSurfaceGround;
                         t = ground_t;
                     }
@@ -335,11 +463,9 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                 }
             }
         }
+        lay_plates(band);
     };
 
-    // Eight rows a band, at most 256 bands: enough to balance a small pilot frame across the
-    // workers, few enough that each band's scan of the screen-triangle list stays cheap.
-    const int bands = pool != nullptr ? std::clamp(cfg_.height / 8, 1, 256) : 1;
     const auto make_band = [&](int b, Band &band) {
         band.y0 = cfg_.height * b / bands;
         band.y1 = cfg_.height * (b + 1) / bands;
@@ -350,6 +476,10 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
         band.depth.assign(n, std::numeric_limits<float>::infinity());
         band.ids.assign(n, kSurfaceGround);
         fill(tris, cfg_.width, band);
+        if (scan_view) {
+            scan_view->fill(b, band.y0, band.y1, band.depth, band.ids);
+            scan_view->settle(band.y0, band.y1, band.depth, band.ids);
+        }
         return true;
     };
     // Runs fn(b) for every band, taken as threads come free (on the pool as caller_runs says).
@@ -417,6 +547,15 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                 const size_t bi = static_cast<size_t>(y - band.y0) * cfg_.width + static_cast<size_t>(x);
                 const int32_t id = band.ids[bi];
                 const double cx = (x + 0.5) * step_x - tan_x;
+                if (scan_view && scan_view->shows(id)) {
+                    if (id == ScanView::kMadeUpGround) {
+                        double footprint = 0.0;
+                        const Vec3 p = made_up_at(cx, cy, static_cast<double>(band.depth[bi]), footprint);
+                        GroundCache::tiles_for(p[0], p[1], footprint, required[static_cast<size_t>(b)],
+                                               optional[static_cast<size_t>(b)]);
+                    }
+                    continue;
+                }
                 const double rx = fwd[0] + down[0] * cy + right[0] * cx;
                 const double ry = fwd[1] + down[1] * cy + right[1] * cx;
                 const double rz = fwd[2] + down[2] * cy + right[2] * cx;
@@ -446,7 +585,7 @@ Image Rasterizer::render(const RasterScene &scene, const Camera &camera, core::T
                     if (!(t > 0.0)) {
                         t = static_cast<double>(band.depth[bi]); // grazing: the filled depth (r . fwd = 1)
                     }
-                    if (!(along < t * (1.0 - 1e-9))) {
+                    if (!(along < t * (1.0 - 1e-9)) || !plane_there(r, along)) {
                         continue;
                     }
                 }
@@ -589,7 +728,7 @@ void Rasterizer::transform(const RasterScene &scene, const Camera &camera,
     }
 
     std::vector<Polygon> pieces;
-    for (size_t i = 0; i < tris.size(); ++i) {
+    for (size_t i = 0; i < scene.drawn_count(); ++i) {
         const float dx = cx[i] - eye_x;
         const float dy = cy[i] - eye_y;
         const float dz = cz[i] - eye_z;

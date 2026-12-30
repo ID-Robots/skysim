@@ -1,9 +1,11 @@
 #include "render/scene.h"
 
+#include "render/scan_layer.h"
 #include "render/shading.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <unordered_map>
 
@@ -84,12 +86,19 @@ VertexKey quantise(const Vec3 &v) {
 
 } // namespace
 
-void RasterScene::build(std::vector<core::World::Triangle> triangles, uint32_t texture_seed) {
+double RasterScene::ground_height(double north, double east) const {
+    return scan_ && scan_->covers(north, east) ? scan_->ground()->height(north, east) : 0.0;
+}
+
+void RasterScene::build(std::vector<core::World::Triangle> triangles, uint32_t texture_seed, size_t unseen) {
     tris_.clear();
     tris_.reserve(triangles.size());
-    for (const auto &t : triangles) {
-        if (!t.is_ground) {
-            tris_.push_back(t);
+    const size_t seen = triangles.size() - std::min(unseen, triangles.size());
+    drawn_ = 0;
+    for (size_t i = 0; i < triangles.size(); ++i) {
+        if (!triangles[i].is_ground) {
+            tris_.push_back(triangles[i]);
+            drawn_ += i < seen ? 1 : 0;
         }
     }
     std::vector<core::World::Triangle>().swap(triangles);
@@ -687,7 +696,8 @@ int RasterScene::find_triangle(const Vec3 &p, double tolerance_m) const {
 }
 
 std::shared_ptr<const RasterScene> load_scene(const std::string &tiles_dir, uint32_t texture_seed,
-                                              size_t *tiles_loaded) {
+                                              size_t *tiles_loaded,
+                                              std::shared_ptr<const core::GroundMap> ground) {
     core::WorldConfig wcfg;
     // Never stepped: this world exists only to parse the tiles into triangles.
     wcfg.dt_s = 1.0 / 800.0;
@@ -698,7 +708,32 @@ std::shared_ptr<const RasterScene> load_scene(const std::string &tiles_dir, uint
         *tiles_loaded = tiles;
     }
     auto scene = std::make_shared<RasterScene>();
-    scene->build(world->collect_static_triangles(), texture_seed);
+    std::vector<core::World::Triangle> triangles = world->collect_static_triangles();
+    size_t unseen = 0;
+    if (!tiles_dir.empty()) {
+        if (auto scan =
+                ScanLayer::load(tiles_dir, ground ? std::move(ground) : core::GroundMap::load(tiles_dir))) {
+            // Where the photo of a tile is drawn, what is solid of it is not drawn over it.
+            const auto shown = std::stable_partition(
+                triangles.begin(), triangles.end(), [&](const core::World::Triangle &t) {
+                    return t.tile == 0 || !scan->photographed(world->tile_names()[t.tile - 1]);
+                });
+            unseen = static_cast<size_t>(triangles.end() - shown);
+            std::string ids;
+            for (const std::string &id : scan->scan_ids()) {
+                ids += (ids.empty() ? "" : ", ") + id;
+            }
+            std::fprintf(
+                stderr,
+                "skysim: survey scan %s: %zu tile(s) in photo colours, %zu triangle(s), %.0f MB of photo, "
+                "%zu tile(s) of scanned ground\n",
+                ids.empty() ? "(no picture)" : ids.c_str(), scan->photographed_tiles(),
+                scan->triangle_count(), static_cast<double>(scan->photo_bytes()) / 1e6,
+                scan->ground() != nullptr ? scan->ground()->grids().size() : 0);
+            scene->set_scan(std::move(scan));
+        }
+    }
+    scene->build(std::move(triangles), texture_seed, unseen);
     return scene;
 }
 

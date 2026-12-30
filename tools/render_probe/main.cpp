@@ -172,6 +172,7 @@ int main(int argc, char **argv) {
     wcfg.worker_threads = 0;
     skysim::core::World world(wcfg);
     world.add_ground_plane();
+    world.load_ground(o.tiles); // a survey scan's, when there is one
     const size_t tiles = world.load_tiles(o.tiles);
     std::printf("render_probe: %zu tile(s) from %s\n", tiles, o.tiles.c_str());
 
@@ -191,11 +192,10 @@ int main(int argc, char **argv) {
     skysim::core::ThreadPool pool(std::max(o.threads, 1));
     skysim::core::ThreadPool *workers = o.threads > 0 ? &pool : nullptr;
 
-    auto scene = std::make_shared<skysim::render::RasterScene>();
+    std::shared_ptr<const skysim::render::RasterScene> scene;
     const skysim::render::Rasterizer raster(cfg);
     if (o.raster) {
-        auto tris = world.collect_static_triangles();
-        scene->build(std::move(tris));
+        scene = skysim::render::load_scene(o.tiles, 1, nullptr, world.ground());
         std::printf("render_probe: %zu triangle(s) in the scene\n", scene->triangle_count());
     }
     const skysim::render::Camera camera(cfg, pos, attitude);

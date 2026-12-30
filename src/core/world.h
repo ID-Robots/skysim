@@ -5,10 +5,13 @@
 #include <filesystem>
 #include <vector>
 #include <memory>
+#include <string>
 
 #include "core/frames.h"
 
 namespace skysim::core {
+
+class GroundMap; // core/scan_files.h
 
 struct WorldConfig {
     double dt_s = 1.0 / 400.0;
@@ -58,7 +61,7 @@ struct BodyState {
     Vec3 accel_body_frd{}; // specific force (accelerometer), clamped +/-16 g
     // Contact-event counters (new manifolds only, so resting contact counts once):
     uint64_t midair_collisions = 0;   // vehicle-vehicle impacts — the crash signal
-    uint64_t static_contacts = 0;     // any static touch: ground plane OR building tile
+    uint64_t static_contacts = 0;     // any static touch: ground plane, scanned ground OR building tile
     uint64_t building_contacts = 0;   // streamed-tile touches only — a real crash, unlike
                                       // a landing, which only bumps static_contacts
 };
@@ -74,6 +77,17 @@ class World {
     void add_ground_plane();                             // flat ground at NED z = 0
     size_t load_tiles(const std::filesystem::path &dir); // load ALL tiles (tests, replay)
 
+    // Scanned ground (TASK-4134): every scan_*.ground of a tiles directory becomes solid ground, and
+    // the plane z = 0 is not there under it, for a vehicle or a ray. It is ground, not a building: a
+    // touch counts in static_contacts alone, and a clearing leaves it. Once, at startup, after
+    // add_ground_plane(); all of it stays loaded, so there is ground wherever a vehicle spawns.
+    // Returns how many grids there are; with none, nothing changes.
+    size_t load_ground(const std::filesystem::path &dir);
+    // The scanned ground; null when there is none.
+    const std::shared_ptr<const GroundMap> &ground() const;
+    // The ground's height, metres above z = 0: the scanned ground's, 0 where there is none.
+    double ground_height(double north_m, double east_m) const;
+
     // Streamed tiles (M5): add/remove one cooked .jshape at tick boundaries.
     // Returns 0 on load failure.
     uint32_t add_static_tile(const std::filesystem::path &jshape);
@@ -81,7 +95,7 @@ class World {
 
     // Squares of open ground (TASK-3069): inside one, a tile's faces neither collide with a
     // vehicle nor stop a ray (rangefinders, sweep_path, raycast_surface), loaded or streamed in
-    // later; the ground plane still does. Replaces the previous set. Tick boundaries only.
+    // later; the ground (plane or scanned) still does. Replaces the previous set. Tick boundaries only.
     void set_clearings(std::vector<ClearSquare> squares);
 
     // Rebuild the broadphase and reclaim its freed nodes. Call after a batch of tile
@@ -133,7 +147,7 @@ class World {
         // Unit outward surface normal of the body that was hit. Not oriented against
         // the ray: a hit on a back face returns a normal pointing away from the eye.
         Vec3 normal_ned{0.0, 0.0, -1.0};
-        bool is_ground{false}; // the ground slab, as opposed to a building
+        bool is_ground{false}; // the ground (slab or scanned), as opposed to a building
     };
 
     RayHit raycast_surface(const Vec3 &origin_ned, const Vec3 &dir_ned, double max_dist_m,
@@ -148,6 +162,8 @@ class World {
         // a flat roof from a field by its normal — both point straight up — and
         // guessing paints lawns on every rooftop in the city.
         bool is_ground{false};
+        // Which file of load_tiles() it came from: tile_names()[tile - 1]. 0 for any other body.
+        uint32_t tile{0};
     };
 
     // Every triangle of every resident building tile.
@@ -156,7 +172,10 @@ class World {
     // where a raycast only ever needed the answer. Pulled through here rather
     // than read from the tile files so what gets drawn is exactly what is
     // loaded — including streaming, which adds and drops tiles as vehicles move.
+    // Scanned ground is not among them: ground() has it.
     std::vector<Triangle> collect_static_triangles() const;
+    // The stems of the tiles load_tiles() loaded, in the order it did.
+    const std::vector<std::string> &tile_names() const;
 
     // Vehicles (tick boundaries only). Returns body id used by the calls below.
     uint32_t add_vehicle(const VehicleBodyParams &p);

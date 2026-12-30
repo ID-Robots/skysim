@@ -196,7 +196,7 @@ target_link_libraries(skysim_api PUBLIC skysim_vehicle skysim_radio Threads::Thr
 target_compile_options(skysim_api PRIVATE -Wall -Wextra -Wshadow)
 
 # --- core: Jolt world (the only Jolt consumer above tools/) ----------------------------------
-add_library(skysim_core STATIC src/core/world.cpp src/core/cpus.cpp)
+add_library(skysim_core STATIC src/core/world.cpp src/core/scan_files.cpp src/core/cpus.cpp)
 target_include_directories(skysim_core PUBLIC src)
 target_link_libraries(skysim_core PRIVATE Jolt)
 target_compile_options(skysim_core PRIVATE -Wall -Wextra -Wshadow)
@@ -225,6 +225,8 @@ add_library(skysim_render STATIC
     src/render/render_service.cpp
     src/render/jpeg.cpp
     src/render/scene.cpp
+    src/render/scan_layer.cpp
+    src/render/scan_raster.cpp
     src/render/still.cpp
     src/render/texture.cpp
     src/render/dock_marker.cpp
@@ -243,7 +245,7 @@ add_library(skysim_terrain STATIC
     src/terrain/tile_streamer.cpp
 )
 target_include_directories(skysim_terrain PUBLIC src)
-target_link_libraries(skysim_terrain PRIVATE Jolt)
+target_link_libraries(skysim_terrain PUBLIC skysim_core PRIVATE Jolt)
 target_compile_options(skysim_terrain PRIVATE -Wall -Wextra -Wshadow)
 
 # --- video: the camera as H.264 over RTSP (TASK-2561) ------------------------------------------
@@ -290,9 +292,17 @@ target_include_directories(survey_still PRIVATE src)
 target_link_libraries(survey_still PRIVATE skysim_render skysim_core)
 target_compile_options(survey_still PRIVATE -Wall -Wextra -Wshadow)
 
-add_executable(tile_cooker tools/cooker/main.cpp)
+add_executable(tile_cooker
+    tools/cooker/main.cpp
+    # a textured survey scan's solid, ground and visual tiles (TASK-4134, docs/SCAN_WORLD.md)
+    tools/cooker/scan_cook.cpp
+    tools/cooker/scan_ground.cpp
+    tools/cooker/scan_solid.cpp
+    tools/cooker/scan_texture.cpp
+)
 target_include_directories(tile_cooker PRIVATE src)
-target_link_libraries(tile_cooker PRIVATE skysim_terrain)
+# stb: decodes the scan's JPEG and PNG pages, writes the new ones.
+target_link_libraries(tile_cooker PRIVATE skysim_terrain stb_image_write)
 target_compile_options(tile_cooker PRIVATE -Wall -Wextra -Wshadow)
 
 # --- tests ----------------------------------------------------------------------------------
@@ -448,6 +458,15 @@ if(Python3_FOUND)
     add_test(NAME scan_buildings
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/scan_buildings_smoke.py
                      $<TARGET_FILE:skysim> $<TARGET_FILE:tile_cooker>)
+    # A textured scan becomes a place (TASK-4134, docs/SCAN_WORLD.md): a made-up yard of several
+    # texture pages cooked by tools/cooker/scan_world.py; the colours and texel sizes of its visual
+    # tiles, its ground grids, and its solid walls and roof through POST /mission/check; then the
+    # camera's picture of it against what is solid, pixel by pixel, and guardian_looks.py --scan. One
+    # primitive is Draco-compressed where DracoPy is installed. Skipped (77) without python3-opencv.
+    add_test(NAME scan_world
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/scan_world_smoke.py
+                     $<TARGET_FILE:skysim> $<TARGET_FILE:tile_cooker> $<TARGET_FILE:survey_still>)
+    set_tests_properties(scan_world PROPERTIES SKIP_RETURN_CODE 77)
     # The camera as H.264 over RTSP, pulled with ffprobe (TASK-2561): two vehicles, both
     # transports, codec, profile, frame rate and keyframe interval. Skipped (77) without ffprobe.
     add_test(NAME rtsp_smoke
@@ -477,11 +496,11 @@ if(Python3_FOUND)
     # A dock is open ground (TASK-3069): an 8 m block cooked over a vehicle's dock, as on dev's
     # "dock 1". From 30, 10 and 3 m (30 m alone in the coverage build), and with the dock moved
     # 15 m off, camera.jpg and still.jpg decode the marker; the rangefinder reads the ground, and
-    # the vehicle lands on it.
+    # the vehicle lands on it. Then the same dock on a survey scan's ground (TASK-4134).
     add_test(NAME dock_clearing_smoke
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/dock_clearing_smoke.py
                      $<TARGET_FILE:skysim> $<TARGET_FILE:tile_cooker> ${_dock_smoke_args})
-    set_tests_properties(dock_clearing_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    set_tests_properties(dock_clearing_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 450)
     # Per-vehicle camera modes and the landing camera (TASK-2661): spawn with a camera, change and
     # reset it over the API, and a vehicle flown up from its dock switches its RTSP picture size in
     # the landing zone and back above it, on one session.
@@ -513,7 +532,7 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/guardian_looks_test.py
                      $<TARGET_FILE:survey_still>)
     set_tests_properties(guardian_looks PROPERTIES LABELS "unit" TIMEOUT 60)
-    set_tests_properties(app_smoke app_churn survey_fixture building_heights scan_buildings rtsp_smoke camera_modes_smoke
+    set_tests_properties(app_smoke app_churn survey_fixture building_heights scan_buildings scan_world rtsp_smoke camera_modes_smoke
         PROPERTIES
         LABELS "happy-path"
         TIMEOUT 180

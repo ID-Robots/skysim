@@ -25,7 +25,8 @@ struct TileInfo {
 
 class TileStreamer {
   public:
-    // Parses <tile_dir>/index.json (tile_cooker output). Throws on a missing/bad index
+    // Parses <tile_dir>/index.json (tile_cooker output). Throws on a missing/bad index, and on one
+    // without a tile unless a survey scan's files are there: a scan of bare ground has none
     // (startup only; no exceptions in the tick path).
     explicit TileStreamer(StreamerConfig cfg);
 

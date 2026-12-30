@@ -963,17 +963,18 @@ bool parse_dock_patch(const std::string &body, const std::optional<radio::GeoAnc
     return true;
 }
 
-void append_square(std::string &out, const render::DockPose &pose, double u, double v, double size_m) {
+void append_square(std::string &out, const render::DockPose &pose, double u, double v, double size_m,
+                   double down_m) {
     const auto c = render::dock_to_ned(pose, u, v);
     out += "{\"centre_ned\":";
-    append_ned(out, c[0], c[1], 0.0);
+    append_ned(out, c[0], c[1], down_m);
     out += ",\"size_m\":";
     append_value(out, size_m);
     out += ",\"corners_ned\":[";
     const auto corners = render::dock_corners_ned(pose, u, v, size_m);
     for (size_t k = 0; k < corners.size(); ++k) {
         out += k ? "," : "";
-        append_ned(out, corners[k][0], corners[k][1], 0.0);
+        append_ned(out, corners[k][0], corners[k][1], down_m);
     }
     out += "]}";
 }
@@ -983,6 +984,7 @@ void append_square(std::string &out, const render::DockPose &pose, double u, dou
 // a landing's error can be read off directly.
 std::string dock_json(const VehicleInfo &v, const DockState &d, const std::optional<radio::GeoAnchor> &home) {
     const render::DockLayout &l = d.layout;
+    const double down_m = 0.0 - d.height_m;
     std::string out =
         "{\"instance\":" + std::to_string(v.instance) + ",\"vehicle\":" + std::to_string(v.id) +
         ",\"source\":\"" + (d.at_home ? "home" : "set") + "\",\"marker\":{\"family\":\"e-ArUco\"," +
@@ -1002,14 +1004,16 @@ std::string dock_json(const VehicleInfo &v, const DockState &d, const std::optio
     append_value(out, d.pose.north_m);
     out += ",\"east_m\":";
     append_value(out, d.pose.east_m);
-    out += ",\"down_m\":0,\"yaw_deg\":";
+    out += ",\"down_m\":";
+    append_value(out, down_m);
+    out += ",\"yaw_deg\":";
     append_value(out, d.pose.yaw_rad * kRadToDeg);
     if (home) {
         // Only a lat/lon that names the dock: past a pole the latitude is clamped to 90 and no longer
         // does, and a client sending this pose back would be refused for it (lat/lon and
         // north_m/east_m 1 cm apart at most). There the pose says why it has none.
         const core::GeoOrigin origin{home->lat_deg, home->lon_deg, home->ground_amsl_m};
-        const core::GeoPoint geo = core::geo_from_ned(origin, d.pose.north_m, d.pose.east_m, 0.0);
+        const core::GeoPoint geo = core::geo_from_ned(origin, d.pose.north_m, d.pose.east_m, down_m);
         const core::NorthEast back = core::ned_from_geo(origin, geo.lat_deg, geo.lon_deg);
         if (std::hypot(back.north_m - d.pose.north_m, back.east_m - d.pose.east_m) <= kSameDockM) {
             out += ",\"lat\":";
@@ -1027,9 +1031,9 @@ std::string dock_json(const VehicleInfo &v, const DockState &d, const std::optio
     out += ",\"east_m\":";
     append_value(out, d.home.east_m);
     out += "},\"outer\":";
-    append_square(out, d.pose, 0.0, 0.0, l.outer_size_m);
+    append_square(out, d.pose, 0.0, 0.0, l.outer_size_m, down_m);
     out += ",\"inner\":";
-    append_square(out, d.pose, l.inner_u_m, l.inner_v_m, l.inner_size_m);
+    append_square(out, d.pose, l.inner_u_m, l.inner_v_m, l.inner_size_m, down_m);
     // The vehicle against the outer marker's centre, from the same snapshot as its position in
     // GET /vehicles. The camera is at the vehicle's position (render/render_service.h).
     const double dn = v.pos_ned[0] - d.pose.north_m;
@@ -1039,11 +1043,11 @@ std::string dock_json(const VehicleInfo &v, const DockState &d, const std::optio
     out += ",\"pos_ned\":";
     append_ned(out, v.pos_ned[0], v.pos_ned[1], v.pos_ned[2]);
     out += ",\"offset_ned\":";
-    append_ned(out, dn, de, v.pos_ned[2]);
+    append_ned(out, dn, de, v.pos_ned[2] - down_m);
     out += ",\"horizontal_error_m\":";
     append_value(out, std::hypot(dn, de));
     out += ",\"height_above_marker_m\":";
-    append_value(out, -v.pos_ned[2]);
+    append_value(out, down_m - v.pos_ned[2]);
     out += "}}";
     return out;
 }

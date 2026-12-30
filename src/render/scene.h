@@ -17,6 +17,9 @@ namespace skysim::render {
 inline constexpr int32_t kSurfaceGround = -1;
 inline constexpr int32_t kSurfaceSky = -2;
 inline constexpr int32_t kSurfaceUnknown = -3; // geometry the scene has no triangle for
+inline constexpr int32_t kSurfaceScan = -4;    // a survey scan, in its photo colours (TASK-4134)
+
+class ScanLayer; // render/scan_layer.h
 
 // The static world as both renderers want it: triangles with their normals, what each one
 // belongs to (which building, which face of it, which of its edges are the face's outline),
@@ -31,9 +34,18 @@ class RasterScene {
   public:
     // Takes ownership: the triangle list is ~24 MB on a city-sized world and copying it in
     // was most of the memory this scene added. Ground-slab triangles are dropped (above).
-    void build(std::vector<core::World::Triangle> triangles, uint32_t texture_seed = 1);
+    // The last `unseen` triangles are not drawn, but cast their shadow: what is solid of a scan
+    // whose photo is drawn in its place.
+    void build(std::vector<core::World::Triangle> triangles, uint32_t texture_seed = 1, size_t unseen = 0);
+
+    // The survey scan in this world, drawn beside the triangles; null when there is none.
+    void set_scan(std::shared_ptr<const ScanLayer> scan) { scan_ = std::move(scan); }
+    const ScanLayer *scan() const { return scan_.get(); }
+    // The ground's height there, metres above z = 0: the scanned ground's, 0 where there is none.
+    double ground_height(double north, double east) const;
 
     size_t triangle_count() const { return tris_.size(); }
+    size_t drawn_count() const { return drawn_; } // the first so many of triangles()
 
     const std::vector<core::World::Triangle> &triangles() const { return tris_; }
     const std::vector<core::Vec3> &normals() const { return normals_; }
@@ -109,7 +121,9 @@ class RasterScene {
     bool ray_hits(size_t tri, const core::Vec3 &o, const core::Vec3 &d, double t_min,
                   const Clearings *clear) const;
 
+    std::shared_ptr<const ScanLayer> scan_;
     std::vector<core::World::Triangle> tris_;
+    size_t drawn_{0};
     std::vector<core::Vec3> normals_;
     std::vector<float> cx_, cy_, cz_, radius_;
 
@@ -154,8 +168,11 @@ class RasterScene {
 };
 
 // Load every tile in `tiles_dir` (none when it is empty) and build a scene from it.
-// `tiles_loaded` reports how many tiles that was.
+// `tiles_loaded` reports how many tiles that was. A survey scan in the directory is drawn from its
+// photos (render/scan_layer.h) over `ground`, its scanned ground: the one the physics stands on, or
+// null to read it here.
 std::shared_ptr<const RasterScene> load_scene(const std::string &tiles_dir, uint32_t texture_seed,
-                                              size_t *tiles_loaded = nullptr);
+                                              size_t *tiles_loaded = nullptr,
+                                              std::shared_ptr<const core::GroundMap> ground = nullptr);
 
 } // namespace skysim::render

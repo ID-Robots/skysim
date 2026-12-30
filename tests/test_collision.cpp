@@ -1,13 +1,17 @@
 // Demo-map collision acceptance (ctest side): cook an OBJ building through the real
 // cooker path, load it as a world tile, then (a) rest a body on the roof, (b) fly into a
 // wall at 25 m/s and verify no tunneling (M5 acceptance: stable at <= 25 m/s), (c) raycast.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
+#include "core/scan_files.h"
 #include "core/world.h"
+#include "scan_fixture.h"
 #include "terrain/cook.h"
 
 namespace {
@@ -44,6 +48,203 @@ skysim::core::WorldConfig cfg() {
     c.dt_s = 1.0 / 800.0;
     c.worker_threads = 2;
     return c;
+}
+
+// Lets a vehicle down `drop_m` above the ground at (north, east) and waits until it lies still.
+skysim::core::BodyState settled_at(skysim::core::World &w, double north, double east, double ground_m,
+                                   double drop_m = 2.0) {
+    skysim::core::VehicleBodyParams p;
+    p.start_pos_ned = {north, east, -(ground_m + drop_m + p.half_extents_frd[2])};
+    const uint32_t id = w.add_vehicle(p);
+    for (int i = 0; i < 2400; ++i) { // 3 s
+        w.step();
+    }
+    const auto s = w.get_state(id);
+    w.remove_vehicle(id);
+    return s;
+}
+
+// What a vehicle at rest there has under it, metres above z = 0.
+double rest_height(const skysim::core::BodyState &s) {
+    return -s.pos_ned[2] - skysim::core::VehicleBodyParams{}.half_extents_frd[2];
+}
+
+// --- TASK-4134: a survey scan's ground is ground, and what stands on it is solid. ---
+void test_scanned_ground(const std::filesystem::path &work) {
+    namespace scan = scan_fixture;
+    const auto dir = work / "scan";
+    std::filesystem::create_directories(dir);
+    scan::write(dir / (std::string(scan::kTile) + ".ground"), scan::small_ground());
+    scan::write_small_block(work / "block.obj");
+    std::string err;
+    CHECK(skysim::terrain::cook_obj_tile(work / "block.obj", dir / (std::string(scan::kTile) + ".jshape"),
+                                         nullptr, &err));
+
+    skysim::core::World w(cfg());
+    w.add_ground_plane();
+    CHECK(w.ground() == nullptr);
+    CHECK(w.load_ground(dir) == 1);
+    CHECK(w.load_tiles(dir) == 1);
+    CHECK(w.tile_names() == std::vector<std::string>{scan::kTile});
+    CHECK(w.ground_height(10.0, 10.0) == 2.0 && w.ground_height(10.0, -10.0) == -3.0);
+    CHECK(std::abs(w.ground_height(10.0, 1.0) - 0.75) < 1e-6); // on the ramp, between the samples' heights
+    CHECK(w.ground_height(-10.0, 10.0) == 0.0);                // outside the scan
+
+    // A landing above z = 0, one below it, and one outside the scan: each on its ground, and each a
+    // touch of the ground, not a building strike.
+    for (const auto &[north, east, ground] :
+         {std::array<double, 3>{10.0, 10.0, 2.0}, std::array<double, 3>{10.0, -10.0, -3.0},
+          std::array<double, 3>{-10.0, 10.0, 0.0}}) {
+        const auto s = settled_at(w, north, east, ground);
+        std::printf("test_collision: landed at N %g E %g: rests on %.3f m, static %llu, building %llu\n",
+                    north, east, rest_height(s), static_cast<unsigned long long>(s.static_contacts),
+                    static_cast<unsigned long long>(s.building_contacts));
+        CHECK(std::abs(rest_height(s) - ground) < 0.03);
+        CHECK(std::abs(s.vel_ned[2]) < 0.02);
+        CHECK(s.static_contacts > 0);
+        CHECK(s.building_contacts == 0);
+    }
+
+    // At 25 m/s into the scan's solid wall: a building strike, and no way through.
+    {
+        skysim::core::VehicleBodyParams p;
+        p.start_pos_ned = {10.0, 10.0, -6.0};
+        const uint32_t id = w.add_vehicle(p);
+        const double m = p.mass_kg;
+        w.apply_body_wrench(id, {m * 25.0 * 800.0, 0.0, -m * 9.81}, {0.0, 0.0, 0.0});
+        w.step();
+        CHECK(w.get_state(id).building_contacts == 0);
+        double max_north = -1e9;
+        for (int i = 0; i < 1600; ++i) {
+            w.apply_body_wrench(id, {0.0, 0.0, -m * 9.81}, {0.0, 0.0, 0.0});
+            w.step();
+            max_north = std::max(max_north, w.get_state(id).pos_ned[0]);
+        }
+        const auto s = w.get_state(id);
+        std::printf("test_collision: into the scan's wall: reached N %.2f, building %llu\n", max_north,
+                    static_cast<unsigned long long>(s.building_contacts));
+        CHECK(s.building_contacts > 0);
+        CHECK(max_north > 29.0 && max_north < 29.5);
+        w.remove_vehicle(id);
+    }
+
+    // Rays: the scanned ground's height, no slab over the low ground, and the ground goes on beside it.
+    const skysim::core::Vec3 down{0.0, 0.0, 1.0};
+    const auto over = [&](double north, double east) {
+        return w.raycast_surface({north, east, -20.0}, down, 100.0);
+    };
+    CHECK(std::abs(over(10.0, 10.0).distance - 18.0) < 0.01 && over(10.0, 10.0).is_ground);
+    CHECK(std::abs(over(10.0, -10.0).distance - 23.0) < 0.01 && over(10.0, -10.0).is_ground);
+    CHECK(std::abs(over(-5.0, -10.0).distance - 20.0) < 0.01 && over(-5.0, -10.0).is_ground);
+    CHECK(std::abs(over(33.0, 10.0).distance - 10.0) < 0.01 && !over(33.0, 10.0).is_ground); // the roof
+    // Every metre across the scan's edges, on them, and a hair to either side, there is ground.
+    for (double t = -25.0; t <= 45.0; t += 1.0) {
+        for (const double at : {0.0, 40.0, -0.001, 0.001, 39.999, 40.001}) {
+            CHECK(w.raycast({at, t * 0.99, -20.0}, down, 100.0) > 0.0);
+            CHECK(w.raycast({t, at - 20.0, -20.0}, down, 100.0) > 0.0);
+        }
+    }
+    // A ray down a line of the grid, or a rounding error beside it, does not fall between two triangles:
+    // a rangefinder over a whole metre looks down just there.
+    for (const double off : {0.0, 1e-9, 1e-7, 1e-6, 1e-5, -1e-7}) {
+        for (const double lean : {0.0, 1e-9, -1e-8, 1e-6}) {
+            for (const auto &[north, east, ground] :
+                 {std::array<double, 3>{10.0, 10.0, 2.0}, std::array<double, 3>{7.0, -13.0, -3.0},
+                  std::array<double, 3>{8.5, -9.5, -3.0}, std::array<double, 3>{0.0, -10.0, -3.0}}) {
+                const double d = w.raycast({north + off, east + off, -20.0}, {lean, -lean, 1.0}, 40.0);
+                CHECK(std::abs(d - (20.0 - ground)) < 0.02 || (north == 0.0 && std::abs(d - 20.0) < 0.02));
+            }
+        }
+    }
+    // The step up from the low ground to the plane round it is a wall of ground, not a slit under it.
+    const auto step = w.raycast_surface({10.0, -10.0, 1.5}, {-1.0, 0.0, 0.0}, 100.0);
+    CHECK(std::abs(step.distance - 10.0) < 0.01 && step.is_ground);
+
+    // A dock's clearing takes the block away and leaves the scanned ground under it.
+    w.set_clearings({skysim::core::ClearSquare{33.0, 10.0, 5.75}});
+    CHECK(std::abs(over(33.0, 10.0).distance - 18.0) < 0.01 && over(33.0, 10.0).is_ground);
+    const auto docked = settled_at(w, 33.0, 10.0, 2.0);
+    CHECK(std::abs(rest_height(docked) - 2.0) < 0.03);
+    CHECK(docked.static_contacts > 0 && docked.building_contacts == 0);
+    w.set_clearings({});
+
+    // Where a grid has no height (NaN), the plane is the ground: closed, and flush with nothing open.
+    {
+        const auto holed = work / "holed";
+        std::filesystem::create_directories(holed);
+        scan::write(holed / "scan_test_0_0.ground",
+                    scan::ground(0.0, -20.0, 1.0F, 41, 41, [](double n, double e) {
+                        return n > 10.0 && n < 20.0 && e > -15.0 && e < -5.0 ? NAN : scan::small_height(n, e);
+                    }));
+        skysim::core::World h(cfg());
+        h.add_ground_plane();
+        CHECK(h.load_ground(holed) == 1);
+        CHECK(std::abs(h.raycast({15.0, -10.0, -20.0}, down, 100.0) - 20.0) < 0.01);
+        CHECK(std::abs(h.raycast({5.0, -10.0, -20.0}, down, 100.0) - 23.0) < 0.01);
+        CHECK(std::abs(rest_height(settled_at(h, 15.0, -10.0, 0.0))) < 0.03);
+    }
+}
+
+// Every way a .ground can be bad: refused with a reason, and the ground is the flat one of old.
+void test_damaged_ground(const std::filesystem::path &work) {
+    namespace scan = scan_fixture;
+    const auto dir = work / "damaged";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scan_test_0_0.ground";
+    const scan::Bytes good = scan::small_ground();
+    const auto resealed = [&good](size_t at, const auto &value) { // a wrong value under a right checksum
+        scan::Bytes b(good.begin(), good.end() - 4);
+        std::memcpy(b.data() + at, &value, sizeof(value));
+        return scan::seal(std::move(b));
+    };
+    constexpr size_t kNorth0 = 72, kStep = 88, kRows = 92, kCols = 96, kHeights = 100;
+    scan::Bytes flipped = good;
+    flipped[good.size() / 2] ^= 0x10;
+    scan::Bytes longer = good;
+    longer.push_back(0);
+    const std::vector<std::pair<const char *, scan::Bytes>> bad = {
+        {"empty", {}},
+        {"cut in its head", scan::Bytes(good.begin(), good.begin() + 50)},
+        {"cut short", scan::Bytes(good.begin(), good.begin() + static_cast<long>(good.size() / 2))},
+        {"too long", longer},
+        {"a flipped bit", flipped},
+        {"another format",
+         scan::small_visual([](int, int, const scan::Bytes &) { return scan::Bytes(9); }).bytes()},
+        {"version 2", scan::ground(0.0, -20.0, 1.0F, 41, 41, scan::small_height, 2)},
+        {"more rows than heights", resealed(kRows, uint32_t{42})},
+        {"rows * cols past 32 bits", resealed(kRows, std::array<uint32_t, 2>{0x10000001U, 0x10000000U})},
+        {"one row", scan::ground(0.0, -20.0, 1.0F, 1, 41, scan::small_height)},
+        {"no columns", resealed(kCols, uint32_t{0})},
+        {"no step", resealed(kStep, 0.0F)},
+        {"a step that is no number", resealed(kStep, NAN)},
+        {"an origin that is no number", resealed(kNorth0, static_cast<double>(NAN))},
+        {"a height past anything", resealed(kHeights, 1e30F)},
+    };
+    const skysim::core::Vec3 down{0.0, 0.0, 1.0};
+    for (const auto &[what, bytes] : bad) {
+        scan::write(path, bytes);
+        skysim::core::GroundGrid grid;
+        std::string error;
+        const bool read = skysim::core::read_ground(path, grid, error);
+        std::printf("test_collision: .ground with %s: %s\n", what, read ? "READ" : error.c_str());
+        CHECK(!read && !error.empty() && error.find('\n') == std::string::npos);
+        skysim::core::World w(cfg());
+        w.add_ground_plane();
+        CHECK(w.load_ground(dir) == 0 && w.ground() == nullptr);
+        CHECK(std::abs(w.raycast({10.0, -10.0, -20.0}, down, 100.0) - 20.0) < 0.01);
+    }
+    skysim::core::GroundGrid grid;
+    std::string error;
+    CHECK(!skysim::core::read_ground(dir / "scan_none.ground", grid, error) && !error.empty());
+    // One bad file does not take its neighbour with it: each is ground, or flat, on its own.
+    scan::write(dir / "scan_test_0_1.ground",
+                scan::ground(0.0, 20.0, 1.0F, 41, 41, [](double, double) { return -1.0; }));
+    skysim::core::World w(cfg());
+    w.add_ground_plane();
+    CHECK(w.load_ground(dir) == 1);
+    CHECK(std::abs(w.raycast({10.0, -10.0, -20.0}, down, 100.0) - 20.0) < 0.01);
+    CHECK(std::abs(w.raycast({10.0, 30.0, -20.0}, down, 100.0) - 21.0) < 0.01);
+    CHECK(w.load_ground("/nonexistent/skysim/tiles") == 1); // once is all
 }
 
 } // namespace
@@ -202,6 +403,12 @@ int main() {
         w.remove_vehicle(id);
         w.set_clearings({});
     }
+
+    const auto work = std::filesystem::temp_directory_path() / "skysim_test_scan";
+    std::filesystem::remove_all(work);
+    test_scanned_ground(work);
+    test_damaged_ground(work);
+    std::filesystem::remove_all(work);
 
     if (g_failures == 0) {
         std::printf("test_collision: all checks OK\n");

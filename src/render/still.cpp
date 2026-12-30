@@ -112,10 +112,11 @@ CameraConfig still_camera_config(const StillRequest &req) {
 Image render_still(const RasterScene &scene, const Vec3 &position_ned, const Quat &camera_quat,
                    const StillRequest &req, core::ThreadPool *pool, bool caller_runs,
                    std::vector<int32_t> *surface, const GroundMarkers *markers,
-                   const GroundMarkers *clear_around) {
+                   const GroundMarkers *clear_around, const std::vector<VehicleBox> *vehicles) {
     const CameraConfig cfg = still_camera_config(req);
     const Camera camera = Camera::with_attitude(cfg, position_ned, camera_quat);
-    return Rasterizer(cfg).render(scene, camera, pool, surface, caller_runs, markers, nullptr, clear_around);
+    return Rasterizer(cfg).render(scene, camera, pool, surface, caller_runs, markers, nullptr, clear_around,
+                                  vehicles);
 }
 
 bool lower_thread_priority() {
@@ -179,7 +180,7 @@ void StillService::release(int slot) {
 }
 
 StillFrame StillService::render(const StillPose &pose, const StillRequest &req, const GroundMarkers *markers,
-                                const GroundMarkers *clear_around) {
+                                const GroundMarkers *clear_around, const std::vector<VehicleBox> *vehicles) {
     if (cfg_.concurrency == 0) {
         StillFrame frame;
         frame.status = StillFrame::Status::kDisabled;
@@ -193,11 +194,12 @@ StillFrame StillService::render(const StillPose &pose, const StillRequest &req, 
         frame.error = "busy: " + std::to_string(cfg_.concurrency) + " stills already rendering; retry";
         return frame;
     }
-    return render(*lease, pose, req, markers, clear_around);
+    return render(*lease, pose, req, markers, clear_around, vehicles);
 }
 
 StillFrame StillService::render(Lease &lease, const StillPose &pose, const StillRequest &req,
-                                const GroundMarkers *markers, const GroundMarkers *clear_around) {
+                                const GroundMarkers *markers, const GroundMarkers *clear_around,
+                                const std::vector<VehicleBox> *vehicles) {
     StillFrame frame;
     frame.error = req.invalid();
     if (!frame.error.empty()) {
@@ -210,7 +212,7 @@ StillFrame StillService::render(Lease &lease, const StillPose &pose, const Still
     core::ThreadPool *pool = pools_[static_cast<size_t>(lease.slot())].get();
     try {
         const Image image = render_still(*scene_, pose.position_ned, camera, req, pool, /*caller_runs=*/false,
-                                         nullptr, markers, clear_around);
+                                         nullptr, markers, clear_around, vehicles);
         // The encode is the other big cost of a frame; it runs on a worker too.
         pool->parallel_for(
             1, [&](size_t, size_t) { frame.jpeg = encode_jpeg(image, req.quality); }, /*caller_runs=*/false);

@@ -8,6 +8,8 @@
 #include <fstream>
 #include <stdexcept>
 
+#include "core/scan_files.h"
+
 namespace skysim::terrain {
 
 namespace {
@@ -40,7 +42,10 @@ TileStreamer::TileStreamer(StreamerConfig cfg) : cfg_(std::move(cfg)) {
             tiles_.push_back(std::move(t));
         }
     }
-    if (tiles_.empty()) {
+    // A survey scan of bare ground has nothing solid that stands on it: its files are the world, and
+    // whoever reads them says what is wrong with one.
+    if (tiles_.empty() && core::scan_stems(cfg_.tile_dir, ".ground").empty() &&
+        core::scan_stems(cfg_.tile_dir, ".visual").empty()) {
         throw std::runtime_error("TileStreamer: no tiles in " + index_path.string());
     }
     resident_.assign(tiles_.size(), false);

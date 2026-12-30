@@ -46,6 +46,8 @@ struct VehicleInfo {
     double gimbal_yaw_rad = 0.0;
     double sim_speedup = 1.0; // the --speedup its SITL runs at, as spawned (TASK-2763)
     const char *frame = vehicle::kFrameQuadX; // its airframe, as spawned (TASK-3860)
+    // Its collision box, half sizes: what the others' stills show of it in a survey scan (TASK-4134).
+    core::Vec3 half_extents_frd{};
 };
 
 // The pilot camera's achieved rate and cost (RenderService::Stats), so a laggy stream can be
@@ -123,6 +125,7 @@ struct DockState {
     render::DockPose home; // where the vehicle spawned: the dock until it is moved
     bool at_home = true;
     render::DockLayout layout; // the marker as drawn (sizes, plate, inner marker's centre)
+    double height_m = 0.0;     // of the ground it lies on, above z = 0 (a scan's ground, TASK-4134)
 };
 
 struct MetricsInfo {
